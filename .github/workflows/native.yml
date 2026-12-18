@@ -14,8 +14,8 @@ jobs:
         include:
           - { os: ubuntu-22.04, platform: linux-x86_64, ext: so }
           - { os: ubuntu-22.04-arm, platform: linux-arm64, ext: so }
-          - { os: macos-14, platform: darwin-arm64, ext: dylib }
-          - { os: macos-13, platform: darwin-x86_64, ext: dylib }
+          - { os: macos-15,        platform: darwin-arm64,   ext: dylib }
+          - { os: macos-15-intel,  platform: darwin-x86_64,  ext: dylib }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
