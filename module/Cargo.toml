@@ -1,0 +1,25 @@
+[package]
+name = "documents-module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Romacs's document viewer as a GNU Emacs dynamic module"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+romacs-documents.workspace = true
+png = "0.18"
+serde_json = "1"
+mupdf.workspace = true
+wgpu = "30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+raw-window-handle = "0.6"
+
+[build-dependencies]
+bindgen = "0.72"
+
+[lints]
+workspace = true

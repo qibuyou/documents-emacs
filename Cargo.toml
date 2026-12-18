@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/romacs-documents", "module"]
+exclude = ["crates/vendor/mupdf"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Thanos Apollo <public@thanosapollo.org>"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/romacs-org/romacs"
+
+[workspace.dependencies]
+romacs-documents = { path = "crates/romacs-documents" }
+mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts", "bundled-fonts-droid", "xps", "cbz", "epub", "html"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[patch.crates-io]
+# mupdf 0.8.0 plus PdfDocument::set_page_tree_cache: crates/vendor/mupdf/ROMACS.md
+mupdf = { path = "crates/vendor/mupdf" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+panic = "unwind"

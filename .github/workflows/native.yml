@@ -1,0 +1,46 @@
+# Builds the dynamic module on tag `native-vN` and attaches it to the release,
+# with native/manifest.json (sha256 of each file) for `documents-install-native'.
+name: native
+on:
+  push:
+    tags: ["native-v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, platform: linux-x86_64, ext: so }
+          - { os: ubuntu-22.04-arm, platform: linux-arm64, ext: so }
+          - { os: macos-14, platform: darwin-arm64, ext: dylib }
+          - { os: macos-13, platform: darwin-x86_64, ext: dylib }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release -p documents-module
+      - name: Name the module
+        run: |
+          v="${GITHUB_REF_NAME#native-v}"
+          src=$(ls target/release/libdocuments_module.* | grep -E '\.(so|dylib)$' | head -1)
+          mkdir -p out
+          cp "$src" "out/documents-module-v${v}-${{ matrix.platform }}.${{ matrix.ext }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.platform }}", path: out/* }
+  release:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Manifest
+        run: |
+          v="${GITHUB_REF_NAME#native-v}"
+          python3 tools/make-manifest.py out \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" "$v" > out/manifest.json
+      - uses: softprops/action-gh-release@v2
+        with: { files: "out/*" }

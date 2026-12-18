@@ -1,0 +1,5 @@
+/target
+*.elc
+*~
+lisp/*.so
+lisp/*.dylib

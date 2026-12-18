@@ -1,0 +1,398 @@
+;;; documents-view.el --- Show the module's views in Emacs  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Romacs draws a document view on its render thread.  GNU Emacs has no
+;; such thread, so here the dynamic module composes each frame in memory
+;; and this file shows it as one image filling the window.  A timer runs
+;; only while the module has work out or a scroll is moving; an idle view
+;; costs nothing.
+;;
+;; The functions here stand where Romacs's `romacs-document' primitives
+;; did, with the same arguments, so documents.el is nearly Romacs's own.
+
+;;; Code:
+
+(require 'cl-lib)
+
+(unless (featurep 'documents-module)
+  (unless (and (fboundp 'module-load) module-file-suffix)
+    (error "Documents need an Emacs built with dynamic module support"))
+  ;; Built here (`make module'), or downloaded by `documents-install-native'.
+  (let ((downloaded (expand-file-name (concat "documents/documents-module" module-file-suffix) user-emacs-directory)))
+    (unless (require 'documents-module nil t)
+      (if (file-readable-p downloaded)
+          (module-load downloaded)
+        (error "The documents module is missing: run `make module', or M-x documents-install-native"))))
+  (autoload 'documents-install-native "documents-install" nil t))
+
+(declare-function documents--event "documents" (event))
+(declare-function documents-module--egfx-register "documents-module" (handle))
+(declare-function egfx-canvas "egfx-canvas" (&rest args))
+(declare-function egfx-close "egfx-canvas" (canvas))
+(declare-function egfx-native-call "egfx-canvas" (canvas method &rest args))
+(declare-function egfx-capabilities "egfx-core" (&optional frame))
+(declare-function egfx-register-native-module "egfx-core" (init-fn))
+(declare-function documents-module--create "documents-module" (path password width height scale))
+(declare-function documents-module--destroy "documents-module" (id))
+(declare-function documents-module--scroll "documents-module" (id lines pages))
+(declare-function documents-module--goto "documents-module" (id page y center))
+(declare-function documents-module--fit "documents-module" (id fit))
+(declare-function documents-module--zoom "documents-module" (id factor))
+(declare-function documents-module--invert "documents-module" (id flag))
+(declare-function documents-module--marks "documents-module" (id marks))
+(declare-function documents-module--resize "documents-module" (id width height))
+(declare-function documents-module--background "documents-module" (id color))
+(declare-function documents-module--unselect "documents-module" (id))
+(declare-function documents-module--wheel "documents-module" (id pixels))
+(declare-function documents-module--press "documents-module" (id u v))
+(declare-function documents-module--motion "documents-module" (id u v))
+(declare-function documents-module--release "documents-module" (id))
+(declare-function documents-module--tick "documents-module" ())
+(declare-function documents-module--frame "documents-module" (id))
+(declare-function documents-module--query "documents-module" (path password query))
+(defvar documents--id)
+(defvar documents--views)
+
+(defcustom documents-pixel-scale 1.0
+  "Device pixels drawn for each pixel Emacs lays out.
+Set it to 2 on a high-density display where Emacs scales the frame, so
+pages are drawn sharp; that needs an Emacs that can scale images."
+  :type 'number :group 'documents)
+
+(defcustom documents-frame-interval 0.016
+  "Seconds between two looks for new frames while a view is busy."
+  :type 'number :group 'documents)
+
+(defcustom documents-wheel-step 120
+  "Pixels one notch of a mouse wheel scrolls, when Emacs reports no finer."
+  :type 'integer :group 'documents)
+
+(defvar-local documents-view--image nil "The image of the frame shown, or nil.")
+
+(defvar documents-view--timer nil "The timer that takes the module's work, or nil.")
+
+;; Bound below, once its commands are defined.
+(defvar documents-view-image-map)
+
+;;;; The GPU path, through egfx
+
+;; With egfx (https://github.com/emacs-gfx/egfx) installed, a view is an OS
+;; child window laid over its Emacs window, and the module draws into it on
+;; the GPU from a thread of its own, as Romacs does: pages are textures
+;; uploaded once, and scrolling only moves quads.  Without egfx, or on a
+;; display it cannot host, the view is the in-memory frame shown as an image.
+
+(defcustom documents-use-gpu 'auto
+  "Whether views are drawn on the GPU through egfx.
+`auto' uses it when egfx can host a window here; nil never does."
+  :type '(choice (const :tag "When available" auto) (const :tag "Never" nil))
+  :group 'documents)
+
+(defvar documents-view--gpu 'unknown "Whether the GPU provider is registered: t, nil or `unknown'.")
+(defvar-local documents-view--canvas nil "The egfx canvas of this buffer's view, or nil.")
+
+(defun documents-view--gpu-p ()
+  "Non-nil when a new view can be drawn on the GPU."
+  (when (and documents-use-gpu (display-graphic-p) (eq (window-system) 'x))
+    (when (eq documents-view--gpu 'unknown)
+      (setq documents-view--gpu
+            (and (require 'egfx-canvas nil t)
+                 (ignore-errors
+                   (let ((caps (egfx-capabilities)))
+                     (and (plist-get caps :native-container)
+                          (plist-get caps :native-module-loaded)
+                          (egfx-register-native-module #'documents-module--egfx-register)))))))
+    (eq documents-view--gpu t)))
+
+(defun documents-view--egfx-event (ev)
+  "Run the document event the provider emitted, EV."
+  (when (eq (plist-get ev :type) 'doc)
+    (pcase-let ((`(,id ,type ,plist) (car (read-from-string (plist-get ev :sexp)))))
+      (documents--event (list 'romacs-document id type plist)))))
+
+(defun documents-view--create-gpu (path password window)
+  "A view of PATH drawn by the GPU over WINDOW: its id, or nil if it can't be."
+  (let ((canvas (egfx-canvas :in window :native-renderer 'romacs-documents
+                             :on-native-event #'documents-view--egfx-event
+                             ;; Capturing the pointer is what sends it to the provider.
+                             :on-wheel #'ignore :on-pointer-down #'ignore)))
+    (condition-case err
+        (let ((tries 0) id)
+          ;; egfx lays its window out on redisplay; it may take a few to appear.
+          (while (not id)
+            (condition-case failure
+                (setq id (egfx-native-call canvas "open" (expand-file-name path) (or password "")))
+              (error
+               (if (and (string-match-p "not shown yet" (error-message-string failure))
+                        (< (cl-incf tries) 40))
+                   (progn (redisplay t) (sit-for 0.05))
+                 (signal (car failure) (cdr failure))))))
+          (setq documents-view--canvas canvas)
+          id)
+      (error (ignore-errors (egfx-close canvas))
+             (message "Documents: GPU view unavailable (%s); drawing on the CPU" (error-message-string err))
+             nil))))
+
+;;;; Frames and events
+
+(defun documents-view--wake ()
+  "Look for the module's work soon."
+  (unless documents-view--timer
+    (setq documents-view--timer (run-with-timer 0 nil #'documents-view--tick))))
+
+(defcustom documents-gc-threshold (* 256 1024 1024)
+  "The `gc-cons-threshold' while a view is moving, in bytes.
+Each frame is a string of megabytes; at the default threshold every
+frame would collect garbage, which costs several times what the frame
+does.  The garbage is collected once the view comes to rest."
+  :type 'integer :group 'documents)
+
+(defvar documents-view--saved-gc nil "The `gc-cons-threshold' before a view moved, or nil.")
+(defvar documents-view--cost 0.0 "Seconds the last look at the module's work took.")
+(defvar documents-view--ticking nil "Non-nil while `documents-view--tick' runs; it redisplays once itself.")
+
+(defvar documents-view--last-key 0.0 "When `documents-view--pump' last saw keys arrive.")
+
+(defun documents-view--wait ()
+  "Seconds to leave before the next look.
+At least `documents-frame-interval', and twice what the last look cost
+(drawing included): redisplay then takes under a third of the time, however
+heavy the mode line or the page, and input always gets the rest."
+  (max documents-frame-interval (* 2.0 documents-view--cost)
+       ;; While keys keep coming (a held arrow repeats about 30 times a second)
+       ;; a frame per key is not seen but costs a redisplay each.
+       (if (< (- (float-time) documents-view--last-key) 0.2) 0.033 0.0)))
+
+(defun documents-view--calm ()
+  "Give back the collector's usual threshold, and collect once."
+  (when documents-view--saved-gc
+    (setq gc-cons-threshold documents-view--saved-gc
+          documents-view--saved-gc nil)
+    (run-with-idle-timer 0.3 nil #'garbage-collect)))
+
+(defvar documents-view--last-pump 0.0 "When `documents-view--pump' last ran a tick.")
+
+(defvar documents-view--last-poll 0.0 "When `documents-view--pump' last polled processes.")
+(defvar egfx--event-pipe-process)
+
+(defun documents-view--pump ()
+  "After a command, while keys keep arriving, look at what is waiting.
+A held key leaves Emacs no idle time, so neither timers (the tick) nor
+process output (egfx's event pipe, which brings the GPU view's page changes)
+get their turn, and the view and the page number would only move once the
+key is let go.  Paced by `documents-frame-interval' and by what the last
+look cost."
+  (when (input-pending-p)
+    (let ((now (float-time)))
+      (setq documents-view--last-key now)
+      (when (and (bound-and-true-p egfx--event-pipe-process)
+                 (> (- now documents-view--last-poll) 0.016))
+        (setq documents-view--last-poll now)
+        (accept-process-output nil 0))
+      (when (and documents-view--timer
+                 (> (- now documents-view--last-pump) (documents-view--wait)))
+        (setq documents-view--last-pump now)
+        (cancel-timer documents-view--timer)
+        (documents-view--tick)))))
+
+(defvar documents-view--stats (make-vector 8 0.0)
+  "Totals since the log last read them.
+Slots: ticks, frames, events, then seconds in the module, fetching, redisplay.
+Kept always (a few additions per tick); `documents-log' reads and resets them.")
+
+(defmacro documents-view--timed (slot &rest body)
+  "Run BODY, adding the seconds it took to `documents-view--stats' SLOT."
+  (declare (indent 1))
+  `(let ((t0 (float-time)))
+     (prog1 (progn ,@body)
+       (aset documents-view--stats ,slot (+ (aref documents-view--stats ,slot) (- (float-time) t0))))))
+
+(defun documents-view--tick ()
+  "Show new frames, run new events, and come back while there is work.
+Frames are taken no faster than Emacs shows them: the next look waits as
+long as this one took, so input is never starved."
+  (setq documents-view--timer nil)
+  (let ((start (float-time)) (documents-view--ticking t))
+    (pcase-let ((`(,busy ,events ,changed) (documents-view--timed 3 (documents-module--tick))))
+      (cl-incf (aref documents-view--stats 0))
+      (cl-incf (aref documents-view--stats 1) (length changed))
+      (cl-incf (aref documents-view--stats 2) (length events))
+      (when (and busy (not documents-view--saved-gc))
+        (setq documents-view--saved-gc gc-cons-threshold
+              gc-cons-threshold (max gc-cons-threshold documents-gc-threshold)))
+      ;; Scheduled first: an error below must not stop the views.
+      (if busy
+          (setq documents-view--timer
+                (run-with-timer (documents-view--wait) nil #'documents-view--tick))
+        (documents-view--calm))
+      (dolist (id changed)
+        (with-demoted-errors "Document frame: %S" (documents-view--timed 4 (documents-view--refresh id))))
+      ;; Events first: the page they tell is on the header this redisplay draws.
+      (pcase-dolist (`(,id ,type ,plist) events)
+        (with-demoted-errors "Document event: %S"
+          (documents--event (list 'romacs-document id type plist))))
+      (when (or changed events)
+        ;; Show it now, so the cost counts the drawing too.  Forced: arriving
+        ;; keys (a held arrow) would otherwise preempt it until they stop.
+        (documents-view--timed 5 (redisplay t))
+        ;; Smoothed, so one slow frame does not stall the next ten.
+        (setq documents-view--cost (+ (* 0.5 documents-view--cost)
+                                      (* 0.5 (- (float-time) start))))))))
+
+(defun documents-view--refresh (id)
+  "Show view ID's frame in its buffer."
+  (when-let* ((buffer (cdr (assq id documents--views)))
+              ((buffer-live-p buffer))
+              (data (documents-module--frame id)))
+    (with-current-buffer buffer
+      (let ((old documents-view--image)
+            (inhibit-read-only t))
+        (setq documents-view--image
+              (create-image data 'pbm t :scale (/ 1.0 documents-pixel-scale) :ascent 'center))
+        (when (> (buffer-size) 0)
+          (with-silent-modifications
+            (put-text-property (point-min) (1+ (point-min)) 'display documents-view--image)))
+        (when old (image-flush old t))))))
+
+(defun documents-view--placeholder ()
+  "The text a view's buffer holds: one character that shows its frame."
+  (apply #'propertize " "
+         'keymap documents-view-image-map
+         'pointer 'arrow
+         (and documents-view--image (list 'display documents-view--image))))
+
+;;;; Romacs's primitives
+
+(defun documents-view--create (path password width height)
+  "A view of the document PATH, opened with PASSWORD, WIDTH by HEIGHT: its id.
+It opens on another thread; the outcome comes as a `ready' or `failed'
+event."
+  (let* ((window (and (documents-view--gpu-p) (get-buffer-window (current-buffer) t)))
+         (id (and window (documents-view--create-gpu path password window))))
+    (or id
+        (let ((scale (float documents-pixel-scale)))
+          (prog1 (documents-module--create (expand-file-name path) password width height scale)
+            (setq documents-view--image nil)
+            (documents-view--wake))))))
+
+(defun documents-view--destroy (id)
+  "Let go of view ID."
+  (when documents-view--canvas
+    (ignore-errors (egfx-native-call documents-view--canvas "close"))
+    (ignore-errors (egfx-close documents-view--canvas))
+    (setq documents-view--canvas nil))
+  (documents-module--destroy id)
+  (when documents-view--image
+    (image-flush documents-view--image t)
+    (setq documents-view--image nil)))
+
+(defmacro documents-view--define (name args)
+  "Define documents-view--NAME, of ARGS, as the module's, then look for work."
+  (let ((ours (intern (format "documents-view--%s" name)))
+        (theirs (intern (format "documents-module--%s" name))))
+    `(defun ,ours ,args
+       ,(format "As `%s', and show what it changes." theirs)
+       (,theirs ,@args)
+       (documents-view--wake))))
+
+(documents-view--define scroll (id lines pages))
+(documents-view--define goto (id page y center))
+(documents-view--define fit (id fit))
+(documents-view--define zoom (id factor))
+(documents-view--define invert (id flag))
+(documents-view--define marks (id marks))
+(documents-view--define resize (id width height))
+(documents-view--define background (id color))
+(documents-view--define unselect (id))
+
+;;;; The pointer
+
+(defun documents-view-wheel (event)
+  "Scroll the view under the wheel EVENT."
+  (interactive "e")
+  (let ((window (posn-window (event-start event))))
+    (when (windowp window)
+      (with-current-buffer (window-buffer window)
+        (when (bound-and-true-p documents--id)
+          (let* ((delta (nth 4 event))
+                 (down (memq (event-basic-type event) '(wheel-down mouse-5)))
+                 (pixels (if (and (consp delta) (numberp (cdr delta)) (/= (cdr delta) 0))
+                             (- (cdr delta))
+                           (if down documents-wheel-step (- documents-wheel-step)))))
+            (documents-module--wheel documents--id pixels)
+            (documents-view--wake)))))))
+
+(defun documents-view-wheel-zoom (event)
+  "Zoom the view under the wheel EVENT."
+  (interactive "e")
+  (let ((window (posn-window (event-start event))))
+    (when (windowp window)
+      (with-current-buffer (window-buffer window)
+        (when (bound-and-true-p documents--id)
+          (documents-view--zoom documents--id
+                                (if (memq (event-basic-type event) '(wheel-down mouse-5)) 0.9 (/ 1 0.9))))))))
+
+(defun documents-view--across (position window)
+  "Where POSITION lies on the frame shown in WINDOW, as (U V), or nil."
+  (when (eq (posn-window position) window)
+    (if (buffer-local-value 'documents-view--canvas (window-buffer window))
+        ;; A GPU view covers the window's body, which no image stands for.
+        (pcase-let ((`(,x . ,y) (posn-x-y position))
+                    (width (float (window-body-width window t)))
+                    (height (float (window-body-height window t))))
+          (when (and (numberp x) (> width 0) (> height 0))
+            (list (/ x width) (/ y height))))
+      (when (posn-image position)
+        (pcase-let ((`(,x . ,y) (posn-object-x-y position))
+                    (`(,width . ,height) (posn-object-width-height position)))
+          (when (and (> width 0) (> height 0))
+            (list (/ (float x) width) (/ (float y) height))))))))
+
+(defun documents-view-drag (event)
+  "A press on the page, EVENT: a drag selects text, a click follows a link."
+  (interactive "e")
+  (let* ((start (event-start event))
+         (window (posn-window start)))
+    (select-window window)
+    (when-let* (((bound-and-true-p documents--id))
+                (id documents--id)
+                (at (documents-view--across start window)))
+      (apply #'documents-module--press id at)
+      (documents-view--wake)
+      (let (next)
+        (track-mouse
+          (while (progn (setq next (read-event))
+                        (mouse-movement-p next))
+            (when-let* ((to (documents-view--across (event-start next) window)))
+              (apply #'documents-module--motion id to)
+              (documents-view--wake))))
+        (if (and (consp next) (eq (event-basic-type next) 'mouse-1))
+            (when-let* ((to (documents-view--across (event-end next) window)))
+              (apply #'documents-module--motion id to))
+          (push next unread-command-events)))
+      ;; A timer may have closed the view while the button was down.
+      (when (eql id documents--id)
+        (documents-module--release id)
+        (documents-view--wake)))))
+
+(defun documents-view--bind (map)
+  "Bind the pointer's events in MAP, and return it."
+  (dolist (key '([wheel-up] [wheel-down] [mouse-4] [mouse-5]))
+    (define-key map key #'documents-view-wheel))
+  (dolist (key '([C-wheel-up] [C-wheel-down] [C-mouse-4] [C-mouse-5]))
+    (define-key map key #'documents-view-wheel-zoom))
+  (dolist (key '([wheel-left] [wheel-right] [mouse-1] [drag-mouse-1] [double-mouse-1] [triple-mouse-1]))
+    (define-key map key #'ignore))
+  (define-key map [down-mouse-1] #'documents-view-drag)
+  map)
+
+;; On the image itself too: there these bindings come before those of
+;; global minor modes such as `pixel-scroll-precision-mode'.
+(defvar documents-view-image-map (documents-view--bind (make-sparse-keymap))
+  "The pointer's keys on a view's image.")
+
+(provide 'documents-view)
+;;; documents-view.el ends here
