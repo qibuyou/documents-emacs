@@ -123,6 +123,7 @@ scaled font that many columns would not fit."
 The card is COLUMNS by LINES, at most `documents-float-max-lines' high."
   (if (not (documents-float-available-p))
       (display-buffer buffer)
+    (when (fboundp 'documents-view--suspend-pixels) (documents-view--suspend-pixels))
     (let* ((parent (let ((f (selected-frame))) (or (frame-parent f) f)))
            (reuse (and (frame-live-p documents-float--frame)
                        (eq (frame-parent documents-float--frame) parent)))
@@ -172,7 +173,8 @@ The card is COLUMNS by LINES, at most `documents-float-max-lines' high."
       (ignore-errors (make-frame-invisible frame t))
       (when-let* ((parent (frame-parent frame)) ((frame-live-p parent)))
         (select-frame parent))
-      (run-at-time 0 nil #'documents-float--refresh))
+      (run-at-time 0 nil #'documents-float--refresh)
+      (when (fboundp 'documents-view--resume-pixels) (documents-view--resume-pixels)))
      (t (when-let* ((w (get-buffer-window buffer t))) (quit-window nil w))))))
 
 (provide 'documents-float)

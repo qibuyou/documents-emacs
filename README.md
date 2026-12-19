@@ -151,7 +151,7 @@ Tested here: following from a plain buffer opens the PDF at the passage. Not tes
 
 With [egfx](https://github.com/emacs-gfx/egfx) installed, a view becomes a native
 window drawn by a wgpu render thread: no page images cross into Emacs, so scrolling does not depend on
-Emacs's redisplay. It needs `window-system` `x` (X11 or XWayland); **on pgtk the CPU path is used**.
+Emacs's redisplay. It needs `window-system` `x` (X11 or XWayland); **on pgtk (Wayland) a "pixels" path is used instead**: the module renders the frame and hands raw RGB to egfx's native GPU surface (`egfx-present-pixels`), skipping Emacs's image redisplay. It was verified only on headless weston with software Vulkan; when floating (not maximized) the GTK client-side shadow can offset the surface by about 26 px (egfx limitation).
 Set `documents-use-gpu` to `nil` to force the CPU path. The log header says which one is in use.
 
 ## Performance
@@ -203,7 +203,7 @@ milliseconds and GC. Only command and key names are recorded, never document tex
 ## Status
 
 Tested on Linux under X11 (Xvfb, software Vulkan): CPU and GPU paths, highlights, night mode, caret,
-flash, picker, log. **Not tested:** pgtk/Wayland, macOS, a real GPU, vertico, backlinks with real
+flash, picker, log. **Not tested:** real Wayland compositors (the pixels path ran only on headless weston), macOS, a real GPU, vertico, backlinks with real
 Markdown notes, the prebuilt-module workflow on GitHub.
 
 ## License

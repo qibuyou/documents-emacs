@@ -140,7 +140,7 @@ PDF 在笔记旁边打开并标出那一段，`C-g` 清除标记，其他链接�
 
 安装 [egfx](https://github.com/emacs-gfx/egfx) 后，视图变成由 wgpu 渲染线程绘制的原生窗口，
 页面图片不再进入 Emacs，滚动不依赖 Emacs 重绘。需要 `window-system` 为 `x`（X11 或 XWayland），
-**pgtk 下用的是 CPU 路径**。`documents-use-gpu` 设为 `nil` 强制用 CPU。日志开头会写明当前路径。
+**pgtk（Wayland）下走“pixels”路径**：模块渲染帧，把原始 RGB 交给 egfx 的原生 GPU 表面（`egfx-present-pixels`），绕开 Emacs 的图像重绘。仅在无头 weston + 软件 Vulkan 下验证过；窗口浮动（未最大化）时 GTK 客户端阴影会让表面偏移约 26 px（egfx 的限制）。`documents-use-gpu` 设为 `nil` 强制用 CPU。日志开头会写明当前路径。
 
 ## 性能
 
@@ -187,7 +187,7 @@ CPU 路径每帧是一张 PBM 图片，滚动每帧都要重绘一次（测试�
 ## 状态
 
 在 Linux/X11 下测试过（Xvfb、软件 Vulkan）：CPU 和 GPU 路径、高亮、夜间模式、光标、flash、列表选择、日志。
-**未测试**：pgtk/Wayland、macOS、真实 GPU、vertico、带真实 Markdown 笔记的反向链接、GitHub 上的预编译工作流。
+**未测试**：真实 Wayland 合成器（pixels 路径只在无头 weston 上跑过）、macOS、真实 GPU、vertico、带真实 Markdown 笔记的反向链接、GitHub 上的预编译工作流。
 
 ## 许可
 

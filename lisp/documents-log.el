@@ -174,6 +174,7 @@
 
 (defun documents-log--path ()
   (cond ((and (fboundp 'documents-view--gpu-p) (eq documents-view--gpu t)) "gpu")
+        ((and (fboundp 'documents-view--pixels-p) (documents-view--pixels-p)) "pixels")
         (t "cpu")))
 
 (defun documents-log--header ()

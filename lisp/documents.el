@@ -238,7 +238,7 @@ The width leaves a column for the line's end, which would truncate it."
 
 (defun documents--show ()
   "Make this buffer's view, the size of its window."
-  (if (and (documents-view--gpu-p) (not (get-buffer-window (current-buffer) t)))
+  (if (and (or (documents-view--gpu-p) (documents-view--pixels-p)) (not (get-buffer-window (current-buffer) t)))
       (progn (setq documents--waiting t documents--problem nil) (documents--draw))
     (documents--make-view)))
 

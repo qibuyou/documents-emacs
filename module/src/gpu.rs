@@ -15,7 +15,7 @@ use std::sync::{Condvar, Mutex, Once, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
-use raw_window_handle::{RawDisplayHandle, RawWindowHandle, XlibDisplayHandle, XlibWindowHandle};
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle, XlibDisplayHandle, XlibWindowHandle};
 
 use crate::protocol::{DocumentChange, DocumentEvent};
 use crate::view::{DocumentDraw, DocumentGpuHost, PageKey};
@@ -99,7 +99,7 @@ struct Emitter {
 unsafe impl Send for Emitter {}
 
 struct Target {
-    window: XWindow,
+    window: Native,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pages: HashMap<PageKey, wgpu::BindGroup>,
@@ -190,7 +190,7 @@ unsafe extern "C" {
 /// The X11 window under a GTK widget of the running Emacs. egfx's native
 /// container is a GTK widget over the Emacs window, so its X window is found
 /// through the GTK and GDK Emacs itself has loaded.
-fn gtk_x11_window(widget: *mut c_void) -> Result<XWindow, String> {
+fn gtk_x11_window(widget: *mut c_void) -> Result<Native, String> {
     fn symbol(name: &CStr) -> Result<*mut c_void, String> {
         // SAFETY: RTLD_DEFAULT (null) looks the name up in the loaded libraries.
         let found = unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) };
@@ -219,7 +219,7 @@ fn gtk_x11_window(widget: *mut c_void) -> Result<XWindow, String> {
         if display.is_null() || xid == 0 {
             return Err("the window has no X window".into());
         }
-        Ok(XWindow { display, window: xid })
+        Ok(Native::X11 { display, window: xid })
     }
 }
 
@@ -303,31 +303,63 @@ mod pointer {
     pub const BUTTON_TYPE: u32 = abi::EGFX_EV_POINTER_DOWN;
 }
 
-/// An X11 window to draw to.
+/// A native window to draw to: an X11 window, or the Wayland surface egfx made.
 #[derive(Clone, Copy)]
-struct XWindow {
-    display: *mut c_void,
-    window: std::os::raw::c_ulong,
+enum Native {
+    X11 { display: *mut c_void, window: std::os::raw::c_ulong },
+    Wayland { display: *mut c_void, surface: *mut c_void },
 }
 
-// SAFETY: an X display pointer and window id; Xlib is used from several
-// threads here, which GDK (Emacs's toolkit) enables with XInitThreads.
-unsafe impl Send for XWindow {}
+// SAFETY: an X display pointer and window id (Xlib is used from several
+// threads here, which GDK, Emacs's toolkit, enables with XInitThreads), or a
+// Wayland display and surface that egfx keeps alive and only passes on.
+unsafe impl Send for Native {}
 
-impl XWindow {
+impl Native {
     /// The window's size right now, which is what a swapchain must match.
-    fn size(self) -> Option<(u32, u32)> {
-        type GetGeometry = unsafe extern "C" fn(*mut c_void, std::os::raw::c_ulong, *mut std::os::raw::c_ulong, *mut i32, *mut i32, *mut u32, *mut u32, *mut u32, *mut u32) -> i32;
-        // SAFETY: RTLD_DEFAULT lookup of libX11's XGetGeometry, which the display's owner has loaded.
-        let get = unsafe { dlsym(std::ptr::null_mut(), c"XGetGeometry".as_ptr()) };
-        if get.is_null() {
-            return None;
+    /// X11 is asked; a Wayland surface's size is what egfx's host has laid out.
+    fn size(self, emitter: Emitter) -> Option<(u32, u32)> {
+        match self {
+            Self::X11 { display, window } => {
+                type GetGeometry = unsafe extern "C" fn(*mut c_void, std::os::raw::c_ulong, *mut std::os::raw::c_ulong, *mut i32, *mut i32, *mut u32, *mut u32, *mut u32, *mut u32) -> i32;
+                // SAFETY: RTLD_DEFAULT lookup of libX11's XGetGeometry, which the display's owner has loaded.
+                let get = unsafe { dlsym(std::ptr::null_mut(), c"XGetGeometry".as_ptr()) };
+                if get.is_null() {
+                    return None;
+                }
+                // SAFETY: that symbol has this signature; the outputs are locals.
+                unsafe {
+                    let get = std::mem::transmute::<*mut c_void, GetGeometry>(get);
+                    let (mut root, mut x, mut y, mut w, mut h, mut border, mut depth) = (0, 0, 0, 0, 0, 0, 0);
+                    (get(display, window, &raw mut root, &raw mut x, &raw mut y, &raw mut w, &raw mut h, &raw mut border, &raw mut depth) != 0 && w > 0 && h > 0).then_some((w, h))
+                }
+            }
+            Self::Wayland { .. } => {
+                // SAFETY: plain-old-data out parameter, filled by the host, which is live.
+                let mut st: abi::egfx_surface_state_t = unsafe { std::mem::zeroed() };
+                // SAFETY: the host and surface outlive the view.
+                unsafe {
+                    if let Some(get) = (*emitter.host).get_surface_state {
+                        get(emitter.surf, &raw mut st);
+                    }
+                }
+                (st.phys_w > 0 && st.phys_h > 0).then(|| (u32::try_from(st.phys_w).unwrap_or(1), u32::try_from(st.phys_h).unwrap_or(1)))
+            }
         }
-        // SAFETY: that symbol has this signature; the outputs are locals.
-        unsafe {
-            let get = std::mem::transmute::<*mut c_void, GetGeometry>(get);
-            let (mut root, mut x, mut y, mut w, mut h, mut border, mut depth) = (0, 0, 0, 0, 0, 0, 0);
-            (get(self.display, self.window, &raw mut root, &raw mut x, &raw mut y, &raw mut w, &raw mut h, &raw mut border, &raw mut depth) != 0 && w > 0 && h > 0).then_some((w, h))
+    }
+
+    /// The handles `wgpu` makes a surface of.
+    fn raw(self) -> Result<(RawDisplayHandle, RawWindowHandle), String> {
+        match self {
+            Self::X11 { display, window } => {
+                let display = std::ptr::NonNull::new(display).ok_or("egfx gave no X display")?;
+                Ok((RawDisplayHandle::Xlib(XlibDisplayHandle::new(Some(display), 0)), RawWindowHandle::Xlib(XlibWindowHandle::new(window))))
+            }
+            Self::Wayland { display, surface } => {
+                let display = std::ptr::NonNull::new(display).ok_or("egfx gave no Wayland display")?;
+                let surface = std::ptr::NonNull::new(surface).ok_or("egfx gave no Wayland surface")?;
+                Ok((RawDisplayHandle::Wayland(WaylandDisplayHandle::new(display)), RawWindowHandle::Wayland(WaylandWindowHandle::new(surface))))
+            }
         }
     }
 }
@@ -343,10 +375,8 @@ impl Gpu {
         self.targets.is_empty()
     }
 
-    fn bind(&mut self, id: u32, window: XWindow, size_px: (u32, u32), emitter: Emitter) -> Result<(), String> {
-        let display = std::ptr::NonNull::new(window.display).ok_or("egfx gave no X display")?;
-        let raw_display = RawDisplayHandle::Xlib(XlibDisplayHandle::new(Some(display), 0));
-        let raw_window = RawWindowHandle::Xlib(XlibWindowHandle::new(window.window));
+    fn bind(&mut self, id: u32, window: Native, size_px: (u32, u32), emitter: Emitter) -> Result<(), String> {
+        let (raw_display, raw_window) = window.raw()?;
         if self.shared.is_none() {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
             self.shared = Some(Self::start(instance, raw_display, raw_window)?);
@@ -446,7 +476,7 @@ impl DocumentGpuHost for Gpu {
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a window's size in device pixels")]
         let size = ((logical.0 as f32 * scale).round().max(1.0) as u32, (logical.1 as f32 * scale).round().max(1.0) as u32);
         // The swapchain must be the window's real size, whatever the store thinks.
-        let size = target.window.size().unwrap_or(size);
+        let size = target.window.size(target.emitter).unwrap_or(size);
         let size = (size.0.min(max), size.1.min(max));
         if (target.config.width, target.config.height) != size {
             target.config.width = size.0;
@@ -533,7 +563,7 @@ impl Gpu {
     /// After a failed draw: make the swapchain the window's size again.
     fn resync(&mut self, id: u32) {
         let (Some(shared), Some(target)) = (self.shared.as_ref(), self.targets.get_mut(&id)) else { return };
-        if let Some((w, h)) = target.window.size() {
+        if let Some((w, h)) = target.window.size(target.emitter) {
             target.config.width = w;
             target.config.height = h;
             target.surface.configure(&shared.device, &target.config);
@@ -861,12 +891,13 @@ unsafe extern "C" fn call(user: *mut c_void, method: *const c_char, args: *const
             // SAFETY: the arm read is the one the platform field names.
             let found = unsafe {
                 match window.platform {
-                    abi::EGFX_PLATFORM_X11 => Ok(XWindow { display: window.handle.x11.display, window: window.handle.x11.window }),
+                    abi::EGFX_PLATFORM_X11 => Ok(Native::X11 { display: window.handle.x11.display, window: window.handle.x11.window }),
+                    abi::EGFX_PLATFORM_WAYLAND => Ok(Native::Wayland { display: window.handle.wayland.wl_display, surface: window.handle.wayland.wl_surface }),
                     abi::EGFX_PLATFORM_GTK => gtk_x11_window(window.handle.gtk.gtk_widget),
-                    _ => Err("the GPU document view needs X11".to_owned()),
+                    _ => Err("the GPU document view needs X11 or Wayland".to_owned()),
                 }
             };
-            let x = match found {
+            let native = match found {
                 Ok(x) => x,
                 Err(e) => return fail(err, cap, &e),
             };
@@ -880,7 +911,7 @@ unsafe extern "C" fn call(user: *mut c_void, method: *const c_char, args: *const
             let mut session = crate::primitives::session();
             let id = session.create(path.into(), text(1), logical, scale32);
             let size_px = (u32::try_from(st.phys_w).unwrap_or(1), u32::try_from(st.phys_h).unwrap_or(1));
-            if let Err(e) = session.gpu.bind(id, x, size_px, emitter) {
+            if let Err(e) = session.gpu.bind(id, native, size_px, emitter) {
                 session.free(id);
                 return fail(err, cap, &e);
             }

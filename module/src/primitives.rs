@@ -183,6 +183,27 @@ fn frame(env: &Env, args: &[Value]) -> Result<Value> {
     }
 }
 
+fn frame_raw(env: &Env, args: &[Value]) -> Result<Value> {
+    let id = env.to_natural(args[0])?;
+    let session = session();
+    match session.canvas.raw(id) {
+        Some((width, height, rgb)) => {
+            let bytes = env.unibyte(rgb)?;
+            env.list(&[natural(env, u32::try_from(width).unwrap_or(0))?, natural(env, u32::try_from(height).unwrap_or(0))?, bytes])
+        }
+        None => env.nil(),
+    }
+}
+
+fn frame_draft(env: &Env, args: &[Value]) -> Result<Value> {
+    let id = env.to_natural(args[0])?;
+    let factor = usize::try_from(env.to_natural(args[1])?.clamp(1, 8)).unwrap_or(1);
+    match session().canvas.ppm_draft(id, factor) {
+        Some(ppm) => env.unibyte(&ppm),
+        None => env.nil(),
+    }
+}
+
 fn natural(env: &Env, n: u32) -> Result<Value> {
     env.int(n.into())
 }
@@ -411,6 +432,8 @@ pub fn register(env: &Env) -> Result<()> {
     defun!("documents-module--release", 1, release, c"The button went up in view ID.\n\n(fn ID)");
     defun!("documents-module--tick", 0, tick, c"Take the engine's work and redraw: (BUSY EVENTS CHANGED).\n\n(fn)");
     defun!("documents-module--frame", 1, frame, c"View ID's frame as a PPM image string.\n\n(fn ID)");
+    defun!("documents-module--frame-raw", 1, frame_raw, c"View ID's frame as (WIDTH HEIGHT RGB-BYTES), for `egfx-present-pixels'.\n\n(fn ID)");
+    defun!("documents-module--frame-draft", 2, frame_draft, c"View ID's frame shrunk by FACTOR, as a PPM image string.\n\n(fn ID FACTOR)");
     defun!("documents-module--query", 3, document_query, c"Answer QUERY of the document PATH, opened with PASSWORD.\n\n(fn PATH PASSWORD QUERY)");
     let feature = env.intern("documents-module")?;
     env.funcall("provide", &[feature])?;

@@ -35,6 +35,9 @@
 (declare-function egfx-native-call "egfx-canvas" (canvas method &rest args))
 (declare-function egfx-capabilities "egfx-core" (&optional frame))
 (declare-function egfx-register-native-module "egfx-core" (init-fn))
+(declare-function egfx-present-pixels "egfx-canvas" (canvas bytes width height &rest args))
+(declare-function egfx-live-p "egfx-canvas" (canvas))
+(declare-function egfx--native-gpu-ready-p "egfx-core" (&optional frame))
 (declare-function documents-module--create "documents-module" (path password width height scale))
 (declare-function documents-module--destroy "documents-module" (id))
 (declare-function documents-module--scroll "documents-module" (id lines pages))
@@ -52,6 +55,8 @@
 (declare-function documents-module--release "documents-module" (id))
 (declare-function documents-module--tick "documents-module" ())
 (declare-function documents-module--frame "documents-module" (id))
+(declare-function documents-module--frame-raw "documents-module" (id))
+(declare-function documents-module--frame-draft "documents-module" (id factor))
 (declare-function documents-module--query "documents-module" (path password query))
 (defvar documents--id)
 (defvar documents--views)
@@ -71,6 +76,14 @@ pages are drawn sharp; that needs an Emacs that can scale images."
   :type 'integer :group 'documents)
 
 (defvar-local documents-view--image nil "The image of the frame shown, or nil.")
+(defvar-local documents-view--drafted nil "Non-nil while the frame shown is a shrunk draft.")
+
+(defcustom documents-draft-scale 2
+  "While a view moves, its frames are shrunk by this factor, then sharp at rest.
+Emacs decodes and draws every frame it is given, and on the CPU path that is
+most of what scrolling costs; a frame shrunk by 2 is a quarter of the pixels
+and about a quarter of the work.  1 turns it off."
+  :type '(choice (const :tag "Off" 1) (const 2) (const 3) (const 4)) :group 'documents)
 
 (defvar documents-view--timer nil "The timer that takes the module's work, or nil.")
 
@@ -106,6 +119,29 @@ pages are drawn sharp; that needs an Emacs that can scale images."
                           (plist-get caps :native-module-loaded)
                           (egfx-register-native-module #'documents-module--egfx-register)))))))
     (eq documents-view--gpu t)))
+
+(defvar documents-view--pixels 'unknown "Whether egfx can show pixels natively: t, nil or `unknown'.")
+(defvar-local documents-view--pixel-canvas nil "The egfx canvas this buffer's frames are presented on, or nil.")
+(defvar-local documents-view--pixels-suspended nil "Non-nil while a floating card has taken the GPU canvas down.")
+
+(defun documents-view--pixels-p ()
+  "Non-nil when frames can be handed to egfx as pixels instead of images.
+That is the way on Wayland (pgtk), where a GTK widget has no surface of its own
+for the GPU view to draw on: the module composes the frame, egfx puts it on
+the GPU in its own thread, and Emacs never decodes or redisplays it."
+  (when (and documents-use-gpu (display-graphic-p) (not (eq (window-system) 'x)))
+    (when (eq documents-view--pixels 'unknown)
+      (setq documents-view--pixels
+            (and (require 'egfx-canvas nil t)
+                 (ignore-errors (and (egfx--native-gpu-ready-p) (fboundp 'egfx-present-pixels))))))
+    (eq documents-view--pixels t)))
+
+(defun documents-view--make-pixel-canvas (window)
+  "An egfx canvas over WINDOW for frames presented as pixels, or nil."
+  (condition-case err
+      (egfx-canvas :in window :backend 'native-gpu)
+    (error (message "Documents: GPU pixels unavailable (%s); drawing on the CPU" (error-message-string err))
+           nil)))
 
 (defun documents-view--egfx-event (ev)
   "Run the document event the provider emitted, EV."
@@ -228,8 +264,16 @@ long as this one took, so input is never starved."
           (setq documents-view--timer
                 (run-with-timer (documents-view--wait) nil #'documents-view--tick))
         (documents-view--calm))
-      (dolist (id changed)
-        (with-demoted-errors "Document frame: %S" (documents-view--timed 4 (documents-view--refresh id))))
+      (let ((draft (and busy (> documents-draft-scale 1) documents-draft-scale)))
+        (dolist (id changed)
+          (with-demoted-errors "Document frame: %S" (documents-view--timed 4 (documents-view--refresh id draft))))
+        ;; At rest the picture is made sharp again.
+        (unless busy
+          (pcase-dolist (`(,id . ,buffer) documents--views)
+            (when (and (buffer-live-p buffer) (buffer-local-value 'documents-view--drafted buffer))
+              (with-demoted-errors "Document frame: %S"
+                (documents-view--timed 4 (documents-view--refresh id)))
+              (setq changed (or changed (list id)))))))
       ;; Events first: the page they tell is on the header this redisplay draws.
       (pcase-dolist (`(,id ,type ,plist) events)
         (with-demoted-errors "Document event: %S"
@@ -242,16 +286,34 @@ long as this one took, so input is never starved."
         (setq documents-view--cost (+ (* 0.5 documents-view--cost)
                                       (* 0.5 (- (float-time) start))))))))
 
-(defun documents-view--refresh (id)
-  "Show view ID's frame in its buffer."
+(defun documents-view--present (id buffer)
+  "Present view ID's frame on the egfx canvas of BUFFER, if it has one.
+Non-nil when it did, so that the frame needs no image."
+  (with-current-buffer buffer
+    (when documents-view--pixel-canvas
+      (if (egfx-live-p documents-view--pixel-canvas)
+          (when-let* ((frame (documents-module--frame-raw id)))
+            (egfx-present-pixels documents-view--pixel-canvas (nth 2 frame) (nth 0 frame) (nth 1 frame)
+                                 :format 'rgb24)
+            t)
+        (setq documents-view--pixel-canvas nil)
+        nil))))
+
+(defun documents-view--refresh (id &optional draft)
+  "Show view ID's frame in its buffer, shrunk by DRAFT (a number above 1) if given."
   (when-let* ((buffer (cdr (assq id documents--views)))
               ((buffer-live-p buffer))
-              (data (documents-module--frame id)))
+              ((not (documents-view--present id buffer)))
+              (data (if (and draft (> draft 1))
+                        (documents-module--frame-draft id draft)
+                      (documents-module--frame id))))
     (with-current-buffer buffer
       (let ((old documents-view--image)
+            (factor (if (and draft (> draft 1)) draft 1))
             (inhibit-read-only t))
-        (setq documents-view--image
-              (create-image data 'pbm t :scale (/ 1.0 documents-pixel-scale) :ascent 'center))
+        (setq documents-view--drafted (> factor 1)
+              documents-view--image
+              (create-image data 'pbm t :scale (/ (float factor) documents-pixel-scale) :ascent 'center))
         (when (> (buffer-size) 0)
           (with-silent-modifications
             (put-text-property (point-min) (1+ (point-min)) 'display documents-view--image)))
@@ -263,6 +325,39 @@ long as this one took, so input is never starved."
          'keymap documents-view-image-map
          'pointer 'arrow
          (and documents-view--image (list 'display documents-view--image))))
+
+;;;; Floating cards
+
+;; egfx's Wayland surface sits above every Emacs frame and cannot be cut
+;; through, so a card would be hidden behind it.  While a card is up the
+;; canvases are taken down and frames are drawn as images; they come back when
+;; the card goes.
+
+(defun documents-view--suspend-pixels ()
+  "Take the GPU canvases down for a floating card."
+  (dolist (b (buffer-list))
+    (with-current-buffer b
+      (when documents-view--pixel-canvas
+        (ignore-errors (egfx-close documents-view--pixel-canvas))
+        (setq documents-view--pixel-canvas nil
+              documents-view--pixels-suspended t)
+        (when-let* ((id (and (boundp 'documents--id) documents--id)))
+          (documents-view--refresh id))))))
+
+(defun documents-view--resume-pixels ()
+  "Bring the GPU canvases back after a floating card."
+  (dolist (b (buffer-list))
+    (with-current-buffer b
+      (when documents-view--pixels-suspended
+        (setq documents-view--pixels-suspended nil)
+        (when-let* ((window (get-buffer-window b t))
+                    ((not (frame-parent (window-frame window))))
+                    ((documents-view--pixels-p)))
+          (setq documents-view--pixel-canvas (documents-view--make-pixel-canvas window))
+          (when-let* ((id (and (boundp 'documents--id) documents--id)))
+            (documents-view--refresh id)))))))
+
+
 
 ;;;; Romacs's primitives
 
@@ -276,10 +371,17 @@ event."
         (let ((scale (float documents-pixel-scale)))
           (prog1 (documents-module--create (expand-file-name path) password width height scale)
             (setq documents-view--image nil)
+            (when-let* ((window (get-buffer-window (current-buffer) t))
+                        ((not (frame-parent (window-frame window))))
+                        ((documents-view--pixels-p)))
+              (setq documents-view--pixel-canvas (documents-view--make-pixel-canvas window)))
             (documents-view--wake))))))
 
 (defun documents-view--destroy (id)
   "Let go of view ID."
+  (when documents-view--pixel-canvas
+    (ignore-errors (egfx-close documents-view--pixel-canvas))
+    (setq documents-view--pixel-canvas nil))
   (when documents-view--canvas
     (ignore-errors (egfx-native-call documents-view--canvas "close"))
     (ignore-errors (egfx-close documents-view--canvas))

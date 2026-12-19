@@ -53,6 +53,47 @@ impl Canvas {
     }
 }
 
+impl Canvas {
+    /// View `id`'s frame as it is: its width, its height and the packed RGB bytes.
+    #[must_use]
+    pub fn raw(&self, id: u32) -> Option<(usize, usize, &[u8])> {
+        self.surfaces.get(&id).filter(|s| !s.rgb.is_empty()).map(|s| (s.width, s.height, s.rgb.as_slice()))
+    }
+
+    /// View `id`'s frame shrunk by FACTOR (a box average of FACTOR x FACTOR
+    /// pixels) as a binary PPM: the picture Emacs decodes and draws while the
+    /// view moves, FACTOR squared times cheaper.  Emacs shows it scaled back up.
+    #[must_use]
+    pub fn ppm_draft(&self, id: u32, factor: usize) -> Option<Vec<u8>> {
+        if factor <= 1 {
+            return self.ppm(id);
+        }
+        let surface = self.surfaces.get(&id).filter(|s| !s.rgb.is_empty())?;
+        let (width, height) = ((surface.width / factor).max(1), (surface.height / factor).max(1));
+        let header = format!("P6\n{width} {height}\n255\n");
+        let mut out = Vec::with_capacity(header.len() + width * height * 3);
+        out.extend_from_slice(header.as_bytes());
+        let stride = surface.width * 3;
+        let area = (factor * factor) as u32;
+        let mut sums = vec![0_u32; width * 3];
+        for y in 0..height {
+            sums.fill(0);
+            for dy in 0..factor {
+                let row = &surface.rgb[(y * factor + dy) * stride..][..width * factor * 3];
+                for (sum, block) in sums.chunks_exact_mut(3).zip(row.chunks_exact(factor * 3)) {
+                    for pixel in block.chunks_exact(3) {
+                        sum[0] += u32::from(pixel[0]);
+                        sum[1] += u32::from(pixel[1]);
+                        sum[2] += u32::from(pixel[2]);
+                    }
+                }
+            }
+            out.extend(sums.iter().map(|&v| u8::try_from((v + area / 2) / area).unwrap_or(u8::MAX)));
+        }
+        Some(out)
+    }
+}
+
 /// A channel of 0..=1 as a byte.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=255")]
 fn byte(channel: f32) -> u8 {
@@ -257,6 +298,18 @@ mod tests {
         assert_eq!(pixel(&frame, 3, 1), [255, 0, 0]);
         assert_eq!(canvas.take_changed(), [1]);
         assert!(canvas.take_changed().is_empty());
+    }
+
+    #[test]
+    fn a_draft_is_the_frame_averaged_down() {
+        let mut canvas = canvas();
+        let pages = vec![PlacedPage { key: KEY, rect: [0.0, 0.0, 4.0, 3.0] }];
+        canvas.document_draw(1, &DocumentDraw { background: [0.0; 3], pages, tints: Vec::new() }).unwrap();
+        let ppm = canvas.ppm_draft(1, 2).unwrap();
+        let header = b"P6\n2 1\n255\n";
+        assert!(ppm.starts_with(header));
+        assert!(ppm[header.len()..].chunks_exact(3).all(|p| p == [10, 20, 30]));
+        assert_eq!(canvas.ppm_draft(1, 1), canvas.ppm(1));
     }
 
     #[test]
