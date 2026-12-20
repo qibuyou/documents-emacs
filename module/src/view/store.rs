@@ -268,6 +268,49 @@ impl DocumentStore {
         self.docs.insert(id, Doc::new(logical));
     }
 
+    /// A view of a document that is built while it is shown: no pages yet,
+    /// and `source` answers for them as they come.
+    pub fn create_live(&mut self, id: u32, logical: (u32, u32), source: Arc<dyn PageSource>) {
+        let mut doc = Doc::new(logical);
+        doc.source = Some(source);
+        doc.sizes_from = Sizes::Settled;
+        self.docs.insert(id, doc);
+    }
+
+    /// A live document's pages changed. `sizes` is every page's size now and
+    /// `changed` the pages (from 1) whose content is new: the pictures made
+    /// of them go, and those on view are asked for again.
+    pub fn pages_changed(&mut self, id: u32, sizes: Vec<(f32, f32)>, changed: &[u32], host: &mut dyn DocumentGpuHost) {
+        let Some(doc) = self.docs.get_mut(&id) else { return };
+        doc.asked.retain(|key, pending| {
+            let stale = changed.contains(&key.page) || key.page as usize > sizes.len();
+            if stale {
+                pending.cancel();
+            }
+            !stale
+        });
+        let (gone, kept): (Vec<PageKey>, Vec<PageKey>) =
+            doc.held.iter().copied().partition(|key| changed.contains(&key.page) || key.page as usize > sizes.len());
+        for key in gone {
+            host.document_page_drop(id, key);
+        }
+        doc.held = kept;
+        if sizes != doc.sizes {
+            doc.sizes = sizes;
+            doc.relayout();
+        }
+        doc.dirty = true;
+    }
+
+    /// Where (U, V) of view `id` is on a page: the page, from 1, and the
+    /// point on it in points from its top left.
+    pub fn locate(&self, id: u32, (u, v): (f32, f32)) -> Option<(u32, f32, f32)> {
+        let doc = self.docs.get(&id)?;
+        let at = (u * doc.surface().0, doc.top + v * doc.surface().1);
+        let (page, (x, y)) = point_on(&doc.column, at)?;
+        Some((u32::try_from(page).unwrap_or(u32::MAX - 1) + 1, x, y))
+    }
+
     /// The device pixels per logical one the surfaces are shown at.
     pub fn set_scale(&mut self, scale: f32) {
         if scale > 0.0 && (scale - self.scale).abs() > f32::EPSILON {

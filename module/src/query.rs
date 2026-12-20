@@ -57,7 +57,7 @@ const PICTURE_MAX_EDGE: u32 = 8192;
 
 type SearchPageResult = (u32, Result<Vec<Vec<PageRect>>, romacs_documents::Error>);
 
-fn answer(
+pub(crate) fn answer(
     engine: &Engine,
     id: DocId,
     pages: u32,

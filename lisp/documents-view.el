@@ -39,6 +39,8 @@
 (declare-function egfx-live-p "egfx-canvas" (canvas))
 (declare-function egfx--native-gpu-ready-p "egfx-core" (&optional frame))
 (declare-function documents-module--create "documents-module" (path password width height scale))
+(declare-function documents-module--create-live "documents-module" (width height scale))
+(declare-function documents-module--locate "documents-module" (id u v))
 (declare-function documents-module--destroy "documents-module" (id))
 (declare-function documents-module--scroll "documents-module" (id lines pages))
 (declare-function documents-module--goto "documents-module" (id page y center))
@@ -377,6 +379,19 @@ event."
               (setq documents-view--pixel-canvas (documents-view--make-pixel-canvas window)))
             (documents-view--wake))))))
 
+(defun documents-view--create-live (width height)
+  "A view of a document built page by page, WIDTH by HEIGHT: its id.
+There is no file and no GPU window: the frames are images or, where egfx
+can show them, pixels."
+  (let ((scale (float documents-pixel-scale)))
+    (prog1 (documents-module--create-live width height scale)
+      (setq documents-view--image nil)
+      (when-let* ((window (get-buffer-window (current-buffer) t))
+                  ((not (frame-parent (window-frame window))))
+                  ((documents-view--pixels-p)))
+        (setq documents-view--pixel-canvas (documents-view--make-pixel-canvas window)))
+      (documents-view--wake))))
+
 (defun documents-view--destroy (id)
   "Let go of view ID."
   (when documents-view--pixel-canvas
@@ -453,6 +468,28 @@ event."
           (when (and (> width 0) (> height 0))
             (list (/ (float x) width) (/ (float y) height))))))))
 
+(defvar documents-click-functions nil
+  "Functions called with (PAGE X Y) when the page is Ctrl-clicked.
+X and Y are in points from the page's top left corner.  The current buffer
+is the document's.  This is how a producer of a document finds the source
+of what was clicked.")
+
+(defun documents-view-locate (event)
+  "The place EVENT is on, as (PAGE X Y) in points from the page's top left, or nil."
+  (let* ((start (event-start event))
+         (window (posn-window start)))
+    (when (and (windowp window) (bound-and-true-p documents--id))
+      (when-let* ((at (documents-view--across start window)))
+        (apply #'documents-module--locate documents--id at)))))
+
+(defun documents-view-ctrl-click (event)
+  "Tell `documents-click-functions' what EVENT, a Ctrl-click on a page, is on."
+  (interactive "e")
+  (select-window (posn-window (event-start event)))
+  (if-let* ((place (documents-view-locate event)))
+      (run-hook-with-args-until-success 'documents-click-functions (nth 0 place) (nth 1 place) (nth 2 place))
+    (message "Not on a page")))
+
 (defun documents-view-drag (event)
   "A press on the page, EVENT: a drag selects text, a click follows a link."
   (interactive "e")
@@ -489,6 +526,8 @@ event."
   (dolist (key '([wheel-left] [wheel-right] [mouse-1] [drag-mouse-1] [double-mouse-1] [triple-mouse-1]))
     (define-key map key #'ignore))
   (define-key map [down-mouse-1] #'documents-view-drag)
+  (define-key map [C-down-mouse-1] #'ignore)
+  (define-key map [C-mouse-1] #'documents-view-ctrl-click)
   map)
 
 ;; On the image itself too: there these bindings come before those of

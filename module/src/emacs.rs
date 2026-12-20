@@ -145,6 +145,16 @@ impl Env {
         String::from_utf8(buffer).map_err(|_| self.wrong_type("stringp", value))
     }
 
+    /// The bytes of a unibyte string, as they are.
+    pub fn to_bytes(&self, value: Value) -> Result<Vec<u8>> {
+        let mut len: isize = 0;
+        call!(self, copy_string_contents, value, ptr::null_mut(), &raw mut len)?;
+        let mut buffer = vec![0_u8; usize::try_from(len).map_err(|_| Exit)?];
+        call!(self, copy_string_contents, value, buffer.as_mut_ptr().cast(), &raw mut len)?;
+        buffer.pop();
+        Ok(buffer)
+    }
+
     /// The elements of a list or vector, at most `max` of them.
     pub fn items(&self, value: Value, max: usize) -> Result<Vec<Value>> {
         let length = self.funcall("length", &[value])?;

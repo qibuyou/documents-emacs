@@ -147,9 +147,21 @@ A GPU view is a window laid over an Emacs window, so it needs one.")
 
 ;;;; Asking the engine
 
+;; Defined in documents-live.el, which requires this file.
+(declare-function documents-live--flush "documents-live" ())
+
+(defvar-local documents--built nil
+  "Non-nil in a buffer whose document is built page by page, not read from a file.
+See `documents-live-create'.")
+;; A second `documents-mode' (a hook, a mode switch) must not turn it back
+;; into a file buffer.
+(put 'documents--built 'permanent-local t)
+
 (defun documents-query (query)
   "QUERY of this buffer's document, as `documents-module--query' takes it."
-  (documents-module--query buffer-file-name documents--password query))
+  (if documents--built
+      (documents-module--live-query documents--id query)
+    (documents-module--query buffer-file-name documents--password query)))
 
 (defun documents-find-buffer (file)
   "Return a live `documents-mode' buffer visiting local FILE, or nil.
@@ -245,10 +257,20 @@ The width leaves a column for the line's end, which would truncate it."
 (defun documents--make-view ()
   "Make this buffer's view for real."
   (let ((size (documents--window-size (or (documents--window) (selected-window)))))
-    (setq documents--size size
-          documents--problem nil
-          documents--id (documents-view--create buffer-file-name documents--password (car size) (cdr size)))
+    (setq documents--size size documents--problem nil)
+    (condition-case err
+        (setq documents--id
+              (if (or documents--built (not buffer-file-name))
+                  (progn
+                    (unless (fboundp 'documents-module--create-live)
+                      (error "The module is too old for live documents: rebuild it (make module)"))
+                    (documents-view--create-live (car size) (cdr size)))
+                (documents-view--create buffer-file-name documents--password (car size) (cdr size))))
+      (error (setq documents--problem (error-message-string err))
+             (documents--draw)
+             (signal (car err) (cdr err))))
     (push (cons documents--id (current-buffer)) documents--views)
+    (when (or documents--built (not buffer-file-name)) (documents-live--flush))
     (documents-view--background documents--id (documents--background))
     (documents-view--fit documents--id documents-fit)
     (when documents-invert (documents-view--invert documents--id t))
@@ -339,7 +361,7 @@ The width leaves a column for the line's end, which would truncate it."
 
 (defun documents--identify ()
   "Know the document by its identity, and read its notes."
-  (unless documents--identity
+  (unless (or documents--identity (not buffer-file-name))
     (setq documents--identity (documents-store-identity buffer-file-name))
     (documents-store-adopt buffer-file-name documents--identity)
     (setq documents--notes (documents-store-notes documents--identity))))
@@ -385,7 +407,8 @@ The width leaves a column for the line's end, which would truncate it."
 (defun documents-keep-note (page &rest note)
   "Keep NOTE on PAGE, `documents-store-add-note''s keywords: its id."
   (documents--identify)
-  (documents-store-know documents--identity buffer-file-name (documents--title))
+  (when documents--identity
+    (documents-store-know documents--identity buffer-file-name (documents--title)))
   (prog1 (apply #'documents-store-add-note documents--identity page :label (documents-label page) note)
     (setq documents--notes (documents-store-notes documents--identity))
     (documents--paint-marks)))
@@ -551,6 +574,7 @@ CENTER shows Y a third of the way down the window rather than at its top."
   "The page this document shows, will show once open, or was left at."
   (cond (documents--pages documents--page)
         ((integerp (car documents--pending)) (car documents--pending))
+        ((not buffer-file-name) 1)
         (t (or (documents-store-page (documents-store-identity buffer-file-name)) 1))))
 
 (defun documents-context ()
@@ -661,7 +685,9 @@ A document no longer at FILE opens where it was opened since
                                 (when (and label (not (equal label (number-to-string documents--page))))
                                   (format " (label %s)" label)))
                         'face 'documents-page)
-            "  " (propertize (if documents--pages (documents--title) (file-name-nondirectory buffer-file-name))
+            "  " (propertize (if (or documents--pages (not buffer-file-name))
+                                           (documents--title)
+                                         (file-name-nondirectory buffer-file-name))
                              'face 'documents-title)
             (when documents--seeking (propertize "  searching..." 'face 'documents-page)))))
 
@@ -712,6 +738,7 @@ A document no longer at FILE opens where it was opened since
 
 (defun documents--revert (&rest _)
   "Show this document as its file is now."
+  (when documents--built (user-error "A live document has no file to read again"))
   (set-visited-file-modtime)
   (setq documents--pages nil documents--outline 'unknown documents--labels 'unknown documents--title nil
         documents--identity nil documents--notes nil documents--selection nil documents--marks nil documents--seeking nil

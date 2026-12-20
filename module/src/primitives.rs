@@ -51,6 +51,70 @@ fn create(env: &Env, args: &[Value]) -> Result<Value> {
     env.int(id.into())
 }
 
+fn create_live(env: &Env, args: &[Value]) -> Result<Value> {
+    let size = (env.to_natural(args[0])?.max(1), env.to_natural(args[1])?.max(1));
+    let scale = env.to_number(args[2])?.clamp(0.25, 8.0);
+    let id = session().create_live(size, scale);
+    env.int(id.into())
+}
+
+/// `(documents-module--live-set ID PAGE PDF)`: page PAGE of live view ID is
+/// the one-page PDF PDF, a unibyte string.
+fn live_set(env: &Env, args: &[Value]) -> Result<Value> {
+    let id = env.to_natural(args[0])?;
+    let page = env.to_natural(args[1])?;
+    let bytes = env.to_bytes(args[2])?;
+    let mut session = session();
+    let live = session.live(id).ok_or_else(|| env.error("Not a live document"))?;
+    live.set(page, bytes).map_err(|message| env.error(&message))?;
+    session.live_changed(id, &[page]);
+    env.intern("t")
+}
+
+/// `(documents-module--live-resize ID COUNT)`: live view ID has COUNT pages.
+fn live_resize(env: &Env, args: &[Value]) -> Result<Value> {
+    let id = env.to_natural(args[0])?;
+    let count = env.to_natural(args[1])?;
+    let mut session = session();
+    let live = session.live(id).ok_or_else(|| env.error("Not a live document"))?;
+    let before = live.count();
+    live.resize(count);
+    let changed: Vec<u32> = (count.min(before) + 1..=count.max(before)).collect();
+    session.live_changed(id, &changed);
+    env.nil()
+}
+
+/// `(documents-module--live-query ID QUERY)`: as `--query`, of live view ID.
+fn live_query(env: &Env, args: &[Value]) -> Result<Value> {
+    let id = env.to_natural(args[0])?;
+    let asked = parse_query(env, args[1])?;
+    let live = session().live(id).ok_or_else(|| env.error("Not a live document"))?;
+    let quit = std::cell::Cell::new(false);
+    let cancelled = || {
+        if !quit.get() && env.quit_requested() {
+            quit.set(true);
+        }
+        quit.get()
+    };
+    match live.query(asked, &cancelled) {
+        Ok(found) => answer(env, &found),
+        Err(DocumentHostError::Cancelled) => Err(crate::emacs::Exit),
+        Err(DocumentHostError::Failed(message)) => Err(env.error(&message)),
+    }
+}
+
+/// `(documents-module--locate ID U V)`: (PAGE X Y), the place on a page at
+/// fraction (U, V) of view ID, in points from the page's top left; nil off a page.
+fn locate(env: &Env, args: &[Value]) -> Result<Value> {
+    let id = env.to_natural(args[0])?;
+    let at = (env.to_number(args[1])?, env.to_number(args[2])?);
+    let Some((page, x, y)) = session().locate(id, at) else { return env.nil() };
+    let page = env.int(page.into())?;
+    let x = env.float(f64::from(x))?;
+    let y = env.float(f64::from(y))?;
+    env.list(&[page, x, y])
+}
+
 fn destroy(env: &Env, args: &[Value]) -> Result<Value> {
     let id = env.to_natural(args[0])?;
     session().free(id);
@@ -430,6 +494,11 @@ pub fn register(env: &Env) -> Result<()> {
     defun!("documents-module--press", 3, press, c"The button went down at U V, each 0 to 1 across view ID.\n\n(fn ID U V)");
     defun!("documents-module--motion", 3, motion, c"The pointer moved to U V of view ID with the button down.\n\n(fn ID U V)");
     defun!("documents-module--release", 1, release, c"The button went up in view ID.\n\n(fn ID)");
+    defun!("documents-module--create-live", 3, create_live, c"A view of a document built page by page, WIDTH by HEIGHT, at SCALE: its id.\n\n(fn WIDTH HEIGHT SCALE)");
+    defun!("documents-module--live-set", 3, live_set, c"Page PAGE of live view ID becomes the one-page PDF PDF (a unibyte string).\n\n(fn ID PAGE PDF)");
+    defun!("documents-module--live-resize", 2, live_resize, c"Live view ID has COUNT pages.\n\n(fn ID COUNT)");
+    defun!("documents-module--live-query", 2, live_query, c"As `documents-module--query', of live view ID.\n\n(fn ID QUERY)");
+    defun!("documents-module--locate", 3, locate, c"(PAGE X Y) at fraction (U, V) of view ID, or nil.\n\n(fn ID U V)");
     defun!("documents-module--tick", 0, tick, c"Take the engine's work and redraw: (BUSY EVENTS CHANGED).\n\n(fn)");
     defun!("documents-module--frame", 1, frame, c"View ID's frame as a PPM image string.\n\n(fn ID)");
     defun!("documents-module--frame-raw", 1, frame_raw, c"View ID's frame as (WIDTH HEIGHT RGB-BYTES), for `egfx-present-pixels'.\n\n(fn ID)");

@@ -11,6 +11,7 @@ use romacs_documents::{DocId, Engine, Lease, Priority, RenderJob, Target};
 
 use crate::canvas::Canvas;
 use crate::gpu::Gpu;
+use crate::live::LiveDoc;
 use crate::protocol::{DocumentChange, DocumentEvent, PageRect};
 use crate::view::store::MAX_PICTURE;
 use crate::view::{DocumentDraw, DocumentGpuHost, DocumentStore, Message, Opened, Opening, PageKey, PageSource, Pending, Picture};
@@ -27,7 +28,13 @@ impl Source {
     }
 }
 
-struct Job(romacs_documents::JobHandle);
+pub(crate) struct Job(romacs_documents::JobHandle);
+
+impl Job {
+    pub(crate) fn new(handle: romacs_documents::JobHandle) -> Self {
+        Self(handle)
+    }
+}
 
 impl Pending for Job {
     fn cancel(&self) {
@@ -45,12 +52,7 @@ impl PageSource for Source {
     }
 
     fn link_at(&self, page: u32, x: f32, y: f32) -> Option<DocumentEvent> {
-        let links = self.engine.links(self.doc(), page).ok()?;
-        let link = links.into_iter().find(|l| l.rect[0] <= x && x <= l.rect[2] && l.rect[1] <= y && y <= l.rect[3])?;
-        Some(match link.target {
-            Target::Page { page, y } => DocumentEvent::Link { page: Some(page), y, uri: None },
-            Target::Uri(uri) => DocumentEvent::Link { page: None, y: None, uri: Some(uri) },
-        })
+        link_at(self.engine, self.doc(), page, x, y)
     }
 
     fn select(&self, page: u32, from: (f32, f32), to: (f32, f32)) -> Result<(String, Vec<PageRect>), String> {
@@ -61,6 +63,16 @@ impl PageSource for Source {
     fn page_sizes(&self) -> Result<Vec<(f32, f32)>, String> {
         Ok(self.engine.page_sizes(self.doc()).map_err(|e| e.to_string())?.as_ref().clone())
     }
+}
+
+/// The link at (X, Y) of page `page` of `doc`, as the event that follows it.
+pub(crate) fn link_at(engine: &Engine, doc: DocId, page: u32, x: f32, y: f32) -> Option<DocumentEvent> {
+    let links = engine.links(doc, page).ok()?;
+    let link = links.into_iter().find(|l| l.rect[0] <= x && x <= l.rect[2] && l.rect[1] <= y && y <= l.rect[3])?;
+    Some(match link.target {
+        Target::Page { page, y } => DocumentEvent::Link { page: Some(page), y, uri: None },
+        Target::Uri(uri) => DocumentEvent::Link { page: None, y: None, uri: Some(uri) },
+    })
 }
 
 fn open(path: &std::path::Path, password: Option<&str>) -> Opened {
@@ -114,6 +126,7 @@ impl DocumentGpuHost for Hosts<'_> {
 
 #[derive(Default)]
 pub struct Session {
+    lives: std::collections::HashMap<u32, Arc<LiveDoc>>,
     pub store: DocumentStore,
     pub canvas: Canvas,
     pub gpu: Gpu,
@@ -136,11 +149,41 @@ impl Session {
         id
     }
 
+    /// A view of a document built page by page: see [`LiveDoc`]. It is ready
+    /// at once, with no pages.
+    pub fn create_live(&mut self, size: (u32, u32), scale: f32) -> u32 {
+        self.next += 1;
+        let id = self.next;
+        let live = LiveDoc::new();
+        self.store.set_scale(scale);
+        self.store.create_live(id, size, live.clone());
+        self.lives.insert(id, live);
+        id
+    }
+
+    /// The live document of view `id`.
+    pub fn live(&self, id: u32) -> Option<Arc<LiveDoc>> {
+        self.lives.get(&id).cloned()
+    }
+
+    /// Tell the view of live document `id` that `changed` pages are new.
+    pub fn live_changed(&mut self, id: u32, changed: &[u32]) {
+        let Some(live) = self.lives.get(&id) else { return };
+        let sizes = live.sizes();
+        let mut hosts = Hosts { canvas: &mut self.canvas, gpu: &mut self.gpu };
+        self.store.pages_changed(id, sizes, changed, &mut hosts);
+    }
+
+    pub fn locate(&self, id: u32, at: (f32, f32)) -> Option<(u32, f32, f32)> {
+        self.store.locate(id, at)
+    }
+
     pub fn update(&mut self, id: u32, change: DocumentChange) {
         self.store.update(id, change);
     }
 
     pub fn free(&mut self, id: u32) {
+        self.lives.remove(&id);
         let mut hosts = Hosts { canvas: &mut self.canvas, gpu: &mut self.gpu };
         self.store.free(id, Some(&mut hosts));
         self.gpu.document_free(id);

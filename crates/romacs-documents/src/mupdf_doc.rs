@@ -15,10 +15,14 @@ use crate::{Error, Heading, Link, Rect, Target, Word};
 /// default maps every page on the first lookup, reading every page object,
 /// which in a large book scattered over a cold disk takes a minute.
 pub(crate) fn open(source: &Source) -> Result<Document, Error> {
-    let path = source.path.to_str().ok_or_else(|| {
-        Error::MuPdf(format!("not a UTF-8 path: {}", source.path.display()))
-    })?;
-    let mut doc = Document::open(path)?;
+    let mut doc = if let Some(memory) = &source.memory {
+        Document::from_bytes(&memory.bytes, "application/pdf")?
+    } else {
+        let path = source.path.to_str().ok_or_else(|| {
+            Error::MuPdf(format!("not a UTF-8 path: {}", source.path.display()))
+        })?;
+        Document::open(path)?
+    };
     if let Ok(mut pdf) = PdfDocument::try_from(doc.clone()) {
         pdf.set_page_tree_cache(false);
     }

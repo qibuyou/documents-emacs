@@ -12,9 +12,34 @@ use crate::{DocId, DocInfo, Error};
 /// identity, so a file rewritten in place opens afresh.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Source {
+    /// A document made of these bytes, which then have no file; its `path`
+    /// only names it.
+    pub(crate) memory: Option<Arc<Memory>>,
     pub(crate) path: PathBuf,
     pub(crate) revision: Option<(u64, std::time::SystemTime)>,
     pub(crate) password: Option<String>,
+}
+
+/// A document held in memory: its own identity, so two with the same bytes
+/// are still two documents.
+#[derive(Debug)]
+pub(crate) struct Memory {
+    pub(crate) serial: u64,
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl PartialEq for Memory {
+    fn eq(&self, other: &Self) -> bool {
+        self.serial == other.serial
+    }
+}
+
+impl Eq for Memory {}
+
+impl std::hash::Hash for Memory {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.serial.hash(state);
+    }
 }
 
 /// One open document.
@@ -170,6 +195,7 @@ mod tests {
 
     fn source(path: &str) -> Source {
         Source {
+            memory: None,
             path: PathBuf::from(path),
             revision: None,
             password: None,

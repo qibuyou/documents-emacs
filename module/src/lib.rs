@@ -11,6 +11,7 @@ mod annot;
 mod canvas;
 #[allow(unsafe_code)]
 mod gpu;
+mod live;
 #[allow(unsafe_code)]
 mod emacs;
 mod protocol;

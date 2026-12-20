@@ -147,11 +147,36 @@ beside the note with the passage marked; `C-g` clears the mark. Other links beha
 Tested here: following from a plain buffer opens the PDF at the passage. Not tested: markdown-mode itself
 (not installed in my environment), so the advice on `markdown-follow-link-at-point` is untested.
 
+## Live documents: the viewer without the file
+
+A producer of pages (an incremental TeX engine, a notebook, a renderer) can use the viewer without writing a
+whole file for each change. It makes a live document and hands over one-page PDFs (unibyte strings); only the page
+that changed is read and drawn again, and everything the viewer does with a file works on it.
+
+```elisp
+(require 'documents-live)
+(let ((buffer (documents-live-create "*my preview*")))
+  (documents-live-set-page 1 pdf-bytes buffer)   ; page 1 is now this one-page PDF
+  (documents-live-set-pages 3 buffer))           ; the document has 3 pages
+```
+
+| Function or hook | Does |
+|---|---|
+| `documents-live-create NAME` | a buffer showing a document with no pages yet |
+| `documents-live-set-page PAGE PDF` | replace one page (given before a window exists, it waits) |
+| `documents-live-set-pages COUNT` | the document is COUNT pages long |
+| `documents-live-position` | where the reader is, as `(PAGE X Y)`: caret, else selection, else window top |
+| `documents-live-reveal HITS [SECONDS]` | go to and mark `(PAGE (X0 Y0 X1 Y1))` places |
+| `documents-click-functions` | hook run with `(PAGE X Y)` on **Ctrl-click**, for any document |
+
+Places are pages from 1 and points from the page's top left. Packages built on it:
+[documents-flashtex](https://github.com/qibuyou/documents-flashtex) shows flashtex.el's incremental LaTeX preview.
+
 ## GPU path
 
 With [egfx](https://github.com/emacs-gfx/egfx) installed, a view becomes a native
 window drawn by a wgpu render thread: no page images cross into Emacs, so scrolling does not depend on
-Emacs's redisplay. It needs `window-system` `x` (X11 or XWayland); **on pgtk (Wayland) a "pixels" path is used instead**: the module renders the frame and hands raw RGB to egfx's native GPU surface (`egfx-present-pixels`), skipping Emacs's image redisplay. It was verified only on headless weston with software Vulkan; when floating (not maximized) the GTK client-side shadow can offset the surface by about 26 px (egfx limitation).
+Emacs's redisplay. It needs `window-system` `x` (X11 or XWayland); **on pgtk (Wayland) a "pixels" path is used instead**: the module renders the frame and hands raw RGB to egfx's native GPU surface (`egfx-present-pixels`), skipping Emacs's image redisplay. While a floating card (picker preview, backlinks, highlights) is up, the GPU surface is taken down and the page is drawn as an image, because egfx's Wayland surface cannot be cut through; it returns when the card closes. It was verified only on headless weston with software Vulkan; when floating (not maximized) the GTK client-side shadow can offset the surface by about 26 px (egfx limitation).
 Set `documents-use-gpu` to `nil` to force the CPU path. The log header says which one is in use.
 
 ## Performance

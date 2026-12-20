@@ -1,7 +1,7 @@
 //! The engine: the public face of the pool. Each call becomes a job on the
 //! shared queue; queries wait for their answer, renders call back.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Once, OnceLock};
@@ -9,7 +9,7 @@ use std::sync::{Arc, Once, OnceLock};
 use mupdf::Page;
 
 use crate::queue::Lane;
-use crate::registry::{Entry, Hold, IDLE_KEEP, Source};
+use crate::registry::{Entry, Hold, IDLE_KEEP, Memory, Source};
 use crate::select::select;
 use crate::worker::{self, Handles, Job, Shared};
 use crate::{
@@ -148,10 +148,28 @@ impl Engine {
         Ok(Lease { engine: self.clone(), info })
     }
 
+    /// A document made of the PDF `bytes`, for as long as the lease lives.
+    /// It has no file: each call makes a document of its own. A client that
+    /// builds a document page by page keeps one such lease per page.
+    pub fn lease_memory(&self, bytes: Vec<u8>) -> Result<Lease, Error> {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let source = Source {
+            memory: Some(Arc::new(Memory { serial, bytes })),
+            path: PathBuf::from(format!("memory:{serial}")),
+            revision: None,
+            password: None,
+        };
+        let summary = catch_panic(|| mupdf_doc::summary(&mupdf_doc::open(&source)?))?;
+        let info = self.0.shared.registry.register(source, summary, Hold::Lease).0;
+        Ok(Lease { engine: self.clone(), info })
+    }
+
     fn acquire(&self, path: &Path, password: Option<&str>, hold: Hold) -> Result<DocInfo, Error> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let revision = std::fs::metadata(&path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
         let source = Source {
+            memory: None,
             path,
             revision,
             password: password.map(str::to_owned),

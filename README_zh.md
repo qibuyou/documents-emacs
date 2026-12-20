@@ -136,11 +136,33 @@ PDF 在笔记旁边打开并标出那一段，`C-g` 清除标记，其他链接�
 已测试：在普通 buffer 里跳转能打开 PDF 并定位到段落。**未测试**：markdown-mode 本身（我的环境没装），
 所以对 `markdown-follow-link-at-point` 的 advice 没验证过。
 
+## 活文档：没有文件的查看器
+
+页面的生产者（增量 TeX 引擎、笔记本、渲染器）不必每次变化都写一个完整文件就能使用查看器：它建立一个活文档，交来单页 PDF（unibyte 字符串）；只有变化的那一页被重新读取和重绘，查看器对文件能做的一切在它上面也都能做。
+
+```elisp
+(require 'documents-live)
+(let ((buffer (documents-live-create "*my preview*")))
+  (documents-live-set-page 1 pdf-bytes buffer)   ; 第 1 页现在是这个单页 PDF
+  (documents-live-set-pages 3 buffer))           ; 文档共 3 页
+```
+
+| 函数或钩子 | 作用 |
+|---|---|
+| `documents-live-create NAME` | 一个显示尚无页面的文档的缓冲区 |
+| `documents-live-set-page PAGE PDF` | 替换一页（窗口出现前交来的会先排队） |
+| `documents-live-set-pages COUNT` | 文档共 COUNT 页 |
+| `documents-live-position` | 读者所在位置 `(PAGE X Y)`：caret，否则选区，否则窗口顶部 |
+| `documents-live-reveal HITS [SECONDS]` | 跳到并标出 `(PAGE (X0 Y0 X1 Y1))` 处 |
+| `documents-click-functions` | **Ctrl+点击**时以 `(PAGE X Y)` 调用的钩子，对任何文档都有效 |
+
+位置是从 1 起的页码和相对页面左上角的点数。基于它的包：[documents-flashtex](https://github.com/qibuyou/documents-flashtex) 显示 flashtex.el 的增量 LaTeX 预览。
+
 ## GPU 路径
 
 安装 [egfx](https://github.com/emacs-gfx/egfx) 后，视图变成由 wgpu 渲染线程绘制的原生窗口，
 页面图片不再进入 Emacs，滚动不依赖 Emacs 重绘。需要 `window-system` 为 `x`（X11 或 XWayland），
-**pgtk（Wayland）下走“pixels”路径**：模块渲染帧，把原始 RGB 交给 egfx 的原生 GPU 表面（`egfx-present-pixels`），绕开 Emacs 的图像重绘。仅在无头 weston + 软件 Vulkan 下验证过；窗口浮动（未最大化）时 GTK 客户端阴影会让表面偏移约 26 px（egfx 的限制）。`documents-use-gpu` 设为 `nil` 强制用 CPU。日志开头会写明当前路径。
+**pgtk（Wayland）下走“pixels”路径**：模块渲染帧，把原始 RGB 交给 egfx 的原生 GPU 表面（`egfx-present-pixels`），绕开 Emacs 的图像重绘。浮动卡片（选择器预览、反向链接、高亮）显示期间会撤下 GPU 表面、改用图像显示页面（egfx 的 Wayland 表面无法挖洞），卡片关闭后恢复。仅在无头 weston + 软件 Vulkan 下验证过；窗口浮动（未最大化）时 GTK 客户端阴影会让表面偏移约 26 px（egfx 的限制）。`documents-use-gpu` 设为 `nil` 强制用 CPU。日志开头会写明当前路径。
 
 ## 性能
 
