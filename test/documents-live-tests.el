@@ -112,3 +112,21 @@
           (documents-mode)
           (should (documents-live-p)))
       (kill-buffer buffer))))
+
+(ert-deftest documents-zlive-a-document-without-a-file-has-no-backlinks ()
+  (let ((had (featurep 'documents-backlink)))
+    (unwind-protect
+        (progn
+          (require 'documents-backlink)
+          (documents-live-tests--with-live
+            (documents-live-set-page 1 (documents-live-tests--pdf "Hello"))
+            (setq documents-backlink--links 'unread)
+            (should-not (documents-backlink--links))))
+      ;; Its painting hooks would reach the tests that follow.
+      (unless had
+        (dolist (f '(documents-backlink documents-flash))
+          (when (featurep f) (ignore-errors (unload-feature f t))))))))
+
+(ert-deftest documents-live-a-search-reads-few-pages-at-a-time ()
+  (documents-live-tests--with-live
+    (should (< (documents--search-step) 10))))

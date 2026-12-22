@@ -172,9 +172,11 @@
 (defun documents-backlink--links ()
   "This document's backlinks, read once until something changes."
   (when (eq documents-backlink--links 'unread)
+    ;; A document built in memory has no file for a note to link to.
     (setq documents-backlink--links
-          (with-demoted-errors "Backlinks not read: %S"
-            (documents-backlink--scan buffer-file-name)))
+          (and buffer-file-name
+               (with-demoted-errors "Backlinks not read: %S"
+                 (documents-backlink--scan buffer-file-name))))
     ;; A passage a note holds now is the note's to keep or drop.
     (dolist (link documents-backlink--links)
       (dolist (area (plist-get link :areas))

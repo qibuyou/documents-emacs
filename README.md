@@ -170,7 +170,7 @@ that changed is read and drawn again, and everything the viewer does with a file
 | `documents-click-functions` | hook run with `(PAGE X Y)` on **Ctrl-click**, for any document |
 
 Places are pages from 1 and points from the page's top left. Packages built on it:
-[documents-flashtex](https://github.com/qibuyou/documents-flashtex) shows flashtex.el's incremental LaTeX preview.
+[documents-flashtex](https://github.com/qibuyou/documents-flashtex) shows an incremental LaTeX preview (FlashTeX); TeX lives there, this package knows nothing of it.
 
 ## GPU path
 

@@ -24,6 +24,15 @@
 
 (defconst documents--search-step 64 "Pages a search reads between two looks at the keyboard.")
 
+(defconst documents--search-step-live 3
+  "The same for a document built in memory, whose pages are dearer to read.")
+
+(defvar documents--built)
+
+(defun documents--search-step ()
+  "Pages to read now before looking at the keyboard."
+  (if documents--built documents--search-step-live documents--search-step))
+
 ;;;###autoload
 (defun documents-search (text)
   "Go to the next page with TEXT; empty searches again for the last."
@@ -54,8 +63,8 @@
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (when (eq seeking documents--seeking)
-        (let* ((first (if (> step 0) page (max 1 (- page documents--search-step -1))))
-               (last (if (> step 0) (min documents--pages (+ page documents--search-step -1)) page))
+        (let* ((first (if (> step 0) page (max 1 (- page (documents--search-step) -1))))
+               (last (if (> step 0) (min documents--pages (+ page (documents--search-step) -1)) page))
                (hits (and (<= 1 first last documents--pages) (documents-query (list 'search first last text))))
                (hits (if (> step 0) hits (let ((on (car (last hits)))) (and on (cl-remove-if-not (lambda (h) (= (car h) (car on))) hits))))))
           (cond (hits (setq documents--seeking nil)

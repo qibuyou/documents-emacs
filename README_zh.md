@@ -156,7 +156,7 @@ PDF 在笔记旁边打开并标出那一段，`C-g` 清除标记，其他链接�
 | `documents-live-reveal HITS [SECONDS]` | 跳到并标出 `(PAGE (X0 Y0 X1 Y1))` 处 |
 | `documents-click-functions` | **Ctrl+点击**时以 `(PAGE X Y)` 调用的钩子，对任何文档都有效 |
 
-位置是从 1 起的页码和相对页面左上角的点数。基于它的包：[documents-flashtex](https://github.com/qibuyou/documents-flashtex) 显示 flashtex.el 的增量 LaTeX 预览。
+位置是从 1 起的页码和相对页面左上角的点数。基于它的包：[documents-flashtex](https://github.com/qibuyou/documents-flashtex) 显示增量 LaTeX 预览（FlashTeX），TeX 的逻辑全在那个包里，本包不涉及。
 
 ## GPU 路径
 
