@@ -135,12 +135,20 @@
 ;;;; What is in view
 
 (defun documents-flash--page-height (page)
-  "PAGE's height in points."
-  (let ((file (make-temp-file "documents-flash-" nil ".png")))
-    (unwind-protect
-        ;; The smallest picture there is says how large the page is.
-        (nth 3 (plist-get (documents-query (list 'picture page 1 file)) :area))
-      (delete-file file))))
+  "PAGE's height in points.
+A document built in memory keeps the answer until its page changes."
+  (let ((key (list 'height page)))
+    (or (and documents--built documents--query-cache (gethash key documents--query-cache))
+        (let* ((file (make-temp-file "documents-flash-" nil ".png"))
+               (height (unwind-protect
+                           ;; The smallest picture there is says how large the page is.
+                           (nth 3 (plist-get (documents-query (list 'picture page 1 file)) :area))
+                         (delete-file file))))
+          (when (and documents--built height)
+            (unless documents--query-cache
+              (setq documents--query-cache (make-hash-table :test #'equal)))
+            (puthash key height documents--query-cache))
+          height))))
 
 (defun documents-flash--spans ()
   "The parts of pages in view, each (PAGE TOP BOTTOM) in points."
@@ -305,12 +313,18 @@
                            when (documents-flash--visible page (documents-caret--line-rect line) spans)
                            collect (list page number line (documents-flash--text line)))))
 
+(defvar documents-flash--regexps (make-hash-table :test #'equal)
+  "The regexp of each pattern built so far.")
+
 (defun documents-flash--regexp (pattern)
   "The regexp for PATTERN: itself, and with pinyinlib each letter may
 also be a pinyin initial."
-  (if (require 'pinyinlib nil t)
-      (pinyinlib-build-regexp-string pattern)
-    (regexp-quote pattern)))
+  (or (gethash pattern documents-flash--regexps)
+      (puthash pattern
+               (if (require 'pinyinlib nil t)
+                   (pinyinlib-build-regexp-string pattern)
+                 (regexp-quote pattern))
+               documents-flash--regexps)))
 
 (defun documents-flash--matches (pattern lines)
   "Where PATTERN is found in LINES, each (LINE-ENTRY START END)."
@@ -324,11 +338,30 @@ also be a pinyin initial."
                         (setq from (match-end 0)))
                       (nreverse found)))))
 
+(defun documents-flash--next-chars (pattern lines)
+  "The distinct characters that follow an occurrence of PATTERN in LINES.
+Occurrences may overlap."
+  (let ((regexp (documents-flash--regexp pattern))
+        (case-fold-search (string= pattern (downcase pattern)))
+        (seen (make-hash-table)))
+    (dolist (entry lines)
+      (let ((text (nth 3 entry)) (from 0))
+        (while (and (< from (length text)) (string-match regexp text from))
+          (let ((end (match-end 0)))
+            (when (< end (length text)) (puthash (aref text end) t seen))
+            (setq from (1+ (match-beginning 0)))))))
+    (let (keys) (maphash (lambda (k _) (push k keys)) seen) keys)))
+
 (defun documents-flash--free-letters (pattern lines)
-  "The letters that cannot go on from PATTERN in LINES, so may be labels."
-  (cl-remove-if (lambda (letter)
-                  (documents-flash--matches (concat pattern (string letter)) lines))
-                (string-to-list documents-flash-letters)))
+  "The letters that cannot go on from PATTERN in LINES, so may be labels.
+The characters that follow PATTERN are found once; each letter is then
+only tried against those, not against the whole of LINES."
+  (let ((next (documents-flash--next-chars pattern lines))
+        (case-fold-search (string= pattern (downcase pattern))))
+    (cl-remove-if (lambda (letter)
+                    (let ((regexp (documents-flash--regexp (string letter))))
+                      (cl-some (lambda (c) (string-match-p regexp (string c))) next)))
+                  (string-to-list documents-flash-letters))))
 
 (defun documents-flash--width (char)
   "About how wide CHAR is, beside a Latin letter."
@@ -362,20 +395,28 @@ the word's, unless they are known already."
     (pcase-let ((`(,_ ,top ,_ ,bottom) (documents-caret--line-rect line)))
       (list (edge start nil) top (edge (1- end) t) bottom))))
 
+(defcustom documents-flash-max-targets 40
+  "How many matches of a jump are marked at most: the nearest to the caret.
+Only as many as there are letters can be labelled, and every one marked costs
+a box to work out; type another letter to narrow the rest down."
+  :type 'integer
+  :group 'documents)
+
 (defun documents-flash--targets (matches)
   "MATCHES as targets to label, the nearest to the caret first."
   (let* ((exact (<= (length matches) 12))
-         (targets
-          (cl-loop for ((page number line _) start end) in matches
-                   collect (list :page page :pos (list page number start)
-                                 :rects (list (documents-flash--box page line start end exact))))))
-    (if (not (and documents-caret-mode documents-caret--pos))
-        targets
-      (pcase-let ((`(,page ,number ,index) documents-caret--pos))
-        (cl-flet ((away (target)
-                    (pcase-let ((`(,p ,n ,i) (plist-get target :pos)))
-                      (+ (* 1000000 (abs (- p page))) (* 1000 (abs (- n number))) (abs (- i index))))))
-          (sort targets (lambda (a b) (< (away a) (away b)))))))))
+         (nearest
+          (if (not (and documents-caret-mode documents-caret--pos))
+              matches
+            (pcase-let ((`(,page ,number ,index) documents-caret--pos))
+              (cl-flet ((away (match)
+                          (pcase-let ((`((,p ,n ,_ ,_) ,i ,_) match))
+                            (+ (* 1000000 (abs (- p page))) (* 1000 (abs (- n number))) (abs (- i index))))))
+                (sort (copy-sequence matches) (lambda (a b) (< (away a) (away b)))))))))
+    (cl-loop for ((page number line _) start end) in nearest
+             repeat documents-flash-max-targets
+             collect (list :page page :pos (list page number start)
+                           :rects (list (documents-flash--box page line start end exact))))))
 
 (defun documents-flash--pair (targets letters)
   "TARGETS each with one of LETTERS while they last: (LABEL . TARGET)."

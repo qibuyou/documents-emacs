@@ -97,6 +97,7 @@ It has no pages until `documents-live-set-page' gives it some."
 The pages before PAGE that were missing stay blank until theirs come."
   (with-current-buffer (or buffer (current-buffer))
     (unless (documents-live-p) (user-error "Not a live document"))
+    (documents--forget-queries page)
     (if documents--id
         (documents-module--live-set documents--id page pdf)
       ;; The window is not there yet: the page waits for the view.
@@ -109,6 +110,7 @@ The pages before PAGE that were missing stay blank until theirs come."
   "Make the live document BUFFER COUNT pages long: later pages go."
   (with-current-buffer (or buffer (current-buffer))
     (unless (documents-live-p) (user-error "Not a live document"))
+    (documents--forget-queries)
     (if documents--id
         (documents-module--live-resize documents--id count)
       (push (cons 'pages count) documents-live--queue))

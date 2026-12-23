@@ -18,7 +18,7 @@ compile: module
 
 test: all
 	$(CARGO) test --release
-	$(LOAD) -l documents-tests -l documents-view-tests -l documents-live-tests -f ert-run-tests-batch-and-exit
+	$(LOAD) -l documents-tests -l documents-view-tests -l documents-live-tests -l documents-flash-tests -f ert-run-tests-batch-and-exit
 
 clean:
 	$(CARGO) clean

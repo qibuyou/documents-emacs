@@ -130,3 +130,19 @@
 (ert-deftest documents-live-a-search-reads-few-pages-at-a-time ()
   (documents-live-tests--with-live
     (should (< (documents--search-step) 10))))
+
+(ert-deftest documents-live-answers-are-kept-until-their-page-changes ()
+  (documents-live-tests--with-live
+    (documents-live-set-page 1 (documents-live-tests--pdf "First"))
+    (documents-live-set-page 2 (documents-live-tests--pdf "Second"))
+    (should (string-match-p "First" (documents-query '(text 1))))
+    (should (documents-query '(search 1 2 "Second")))
+    (should (gethash '(text 1) documents--query-cache))
+    ;; The same answer, not the same object: callers may take it apart.
+    (should-not (eq (documents-query '(search 1 2 "Second")) (documents-query '(search 1 2 "Second"))))
+    (documents-live-set-page 2 (documents-live-tests--pdf "Third"))
+    (should (gethash '(text 1) documents--query-cache))
+    (should-not (documents-query '(search 1 2 "Second")))
+    (should (documents-query '(search 1 2 "Third")))
+    (documents-live-set-pages 1)
+    (should-not (gethash '(text 1) documents--query-cache))))

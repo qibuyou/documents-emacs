@@ -157,10 +157,40 @@ See `documents-live-create'.")
 ;; into a file buffer.
 (put 'documents--built 'permanent-local t)
 
+(defvar-local documents--query-cache nil
+  "What a live document answered, by query, until its pages change.
+A page built in memory costs the same to read each time; a search, the
+caret or the jump keys ask again and again.")
+
+(defun documents--query-cacheable-p (query)
+  (memq (car-safe query) '(text words links search select)))
+
+(defun documents--forget-queries (&optional page)
+  "Drop what was answered about PAGE, or about everything."
+  (when documents--query-cache
+    (if (not page)
+        (clrhash documents--query-cache)
+      (let (stale)
+        (maphash (lambda (key _)
+                   (when (if (eq (car key) 'search)
+                             (<= (nth 1 key) page (nth 2 key))
+                           (eql (nth 1 key) page))
+                     (push key stale)))
+                 documents--query-cache)
+        (dolist (key stale) (remhash key documents--query-cache))))))
+
 (defun documents-query (query)
   "QUERY of this buffer's document, as `documents-module--query' takes it."
   (if documents--built
-      (documents-module--live-query documents--id query)
+      (if (not (documents--query-cacheable-p query))
+          (documents-module--live-query documents--id query)
+        (let* ((cache (or documents--query-cache
+                          (setq documents--query-cache (make-hash-table :test #'equal))))
+               (hit (gethash query cache 'none)))
+          (when (eq hit 'none)
+            (setq hit (documents-module--live-query documents--id query))
+            (puthash (copy-tree query) hit cache))
+          (copy-tree hit)))
     (documents-module--query buffer-file-name documents--password query)))
 
 (defun documents-find-buffer (file)
