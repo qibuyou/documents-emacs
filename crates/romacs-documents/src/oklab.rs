@@ -1,7 +1,16 @@
-//! Dark pages that keep their colours: each pixel's `OKLab` lightness is
-//! inverted (`L -> 1 - L`) and its hue kept, its chroma reduced only as far
-//! as sRGB needs to show it. White paper turns black and black ink white,
-//! while a red artery stays red, a blue vein blue and a yellow nerve yellow.
+//! Dark pages that keep their colours: each pixel's lightness is inverted
+//! and its `OKLab` hue kept, its chroma reduced only as far as sRGB needs to
+//! show it. White paper turns black and black ink white, while a red
+//! artery stays red, a blue vein blue and a yellow nerve yellow.
+//!
+//! The lightness is inverted *as the screen encodes it*: a pixel's grey
+//! equivalent `g` (its `OKLab` lightness cubed, sRGB-encoded) becomes `1 - g`.
+//! Inverting `OKLab` L itself (`L -> 1 - L`) is not the same: page renderers
+//! blend an edge pixel's ink and paper in sRGB bytes, so a stroke's
+//! antialiasing is linear in those bytes, and `L -> 1 - L` bends it. Half
+//! coverage came out at 28% brightness, 90% at 73%: thin strokes, which never
+//! reach full coverage, turned dim and fuzzy on the dark page. Complementing
+//! the encoded grey keeps coverage as coverage (greys are exactly `255 - v`).
 //! Pure; colours are sRGB bytes.
 
 use std::sync::OnceLock;
@@ -91,10 +100,15 @@ fn place(points: &[u8; LATTICE], v: u32) -> (usize, u32) {
     (cell, (v - low) * 256 / (high - low))
 }
 
-/// `rgb` with its `OKLab` lightness inverted, its hue kept.
+/// The `OKLab` lightness whose encoded grey is the complement of `l`'s.
+fn complement(l: f32) -> f32 {
+    decode((1.0 - encode(l.powi(3))).clamp(0.0, 1.0)).cbrt()
+}
+
+/// `rgb` with its lightness inverted as the screen encodes it, its hue kept.
 pub(crate) fn invert(rgb: [u8; 3]) -> [u8; 3] {
     let [l, a, b] = to_oklab(rgb.map(to_linear));
-    let lightness = 1.0 - l;
+    let lightness = complement(l);
     let chroma = fit_chroma(lightness, a, b);
     to_oklab_inverse([lightness, a * chroma, b * chroma]).map(to_srgb)
 }
@@ -119,8 +133,18 @@ fn in_gamut(linear: [f32; 3]) -> bool {
 }
 
 fn to_linear(byte: u8) -> f32 {
-    let c = f32::from(byte) / 255.0;
+    decode(f32::from(byte) / 255.0)
+}
+
+/// An sRGB-encoded value in 0..=1 as linear light.
+fn decode(c: f32) -> f32 {
     if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Linear light as an sRGB-encoded value in 0..=1.
+fn encode(linear: f32) -> f32 {
+    let c = linear.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
 
 #[expect(
@@ -180,11 +204,14 @@ mod tests {
     }
 
     #[test]
-    fn greys_invert_their_lightness() {
-        let mid = invert([119, 119, 119]);
-        assert_eq!(mid[0], mid[1]);
-        assert_eq!(mid[1], mid[2]);
-        assert!((lightness(mid) - (1.0 - lightness([119; 3]))).abs() < 0.01);
+    fn greys_are_complemented_byte_for_byte() {
+        // so antialiasing keeps its weight: ink coverage c stays light-ink coverage c
+        for v in 0..=255_u8 {
+            let out = invert([v; 3]);
+            assert_eq!(out[0], out[1]);
+            assert_eq!(out[1], out[2]);
+            assert!(out[0].abs_diff(255 - v) <= 1, "{v} -> {out:?}");
+        }
     }
 
     #[test]
@@ -194,8 +221,8 @@ mod tests {
             let dark = invert(colour);
             let turn = (hue(dark) - hue(colour) + 540.0).rem_euclid(360.0) - 180.0;
             assert!(turn.abs() < 4.0, "{colour:?} -> {dark:?} turned {turn} degrees");
-            let flipped = 1.0 - lightness(colour);
-            assert!((lightness(dark) - flipped).abs() < 0.02, "{colour:?} -> {dark:?}");
+            let grey = |rgb: [u8; 3]| encode(lightness(rgb).powi(3));
+            assert!((grey(dark) - (1.0 - grey(colour))).abs() < 0.04, "{colour:?} -> {dark:?}");
         }
     }
 
@@ -234,7 +261,7 @@ mod tests {
         // The worst strays sit where a channel clips at 0 inside a cell: a
         // dark channel of a saturated colour a few levels too light.
         let strays = [worst(&inverter, grid), worst(&inverter, dark), worst(&inverter, near_grey)];
-        assert!(strays[0] <= 10 && strays[1] <= 4 && strays[2] <= 4, "strays (all, near black, near grey): {strays:?}");
+        assert!(strays[0] <= 14 && strays[1] <= 6 && strays[2] <= 6, "strays (all, near black, near grey): {strays:?}");
     }
 
     #[test]

@@ -63,11 +63,21 @@
 (defvar documents--id)
 (defvar documents--views)
 
-(defcustom documents-pixel-scale 1.0
+(defcustom documents-pixel-scale 'auto
   "Device pixels drawn for each pixel Emacs lays out.
-Set it to 2 on a high-density display where Emacs scales the frame, so
-pages are drawn sharp; that needs an Emacs that can scale images."
-  :type 'number :group 'documents)
+`auto' asks the frame (`frame-scale-factor'): on a high-density display, where
+Emacs lays out in logical pixels, pages are then drawn at the screen's own
+resolution, not drawn small and stretched, which blurs text.  A number
+forces it (2 on a display scaled to 200%); 1.0 draws one pixel per laid-out
+pixel.  Scaling images needs an Emacs that can."
+  :type '(choice (const :tag "From the frame" auto) number) :group 'documents)
+
+(defun documents-view--pixel-scale ()
+  "`documents-pixel-scale' as a number."
+  (if (numberp documents-pixel-scale)
+      (float documents-pixel-scale)
+    (let ((s (or (ignore-errors (frame-scale-factor)) 1)))
+      (float (if (and (numberp s) (> s 0)) s 1)))))
 
 (defcustom documents-frame-interval 0.016
   "Seconds between two looks for new frames while a view is busy."
@@ -315,7 +325,7 @@ Non-nil when it did, so that the frame needs no image."
             (inhibit-read-only t))
         (setq documents-view--drafted (> factor 1)
               documents-view--image
-              (create-image data 'pbm t :scale (/ (float factor) documents-pixel-scale) :ascent 'center))
+              (create-image data 'pbm t :scale (/ (float factor) (documents-view--pixel-scale)) :ascent 'center))
         (when (> (buffer-size) 0)
           (with-silent-modifications
             (put-text-property (point-min) (1+ (point-min)) 'display documents-view--image)))
@@ -370,7 +380,7 @@ event."
   (let* ((window (and (documents-view--gpu-p) (get-buffer-window (current-buffer) t)))
          (id (and window (documents-view--create-gpu path password window))))
     (or id
-        (let ((scale (float documents-pixel-scale)))
+        (let ((scale (documents-view--pixel-scale)))
           (prog1 (documents-module--create (expand-file-name path) password width height scale)
             (setq documents-view--image nil)
             (when-let* ((window (get-buffer-window (current-buffer) t))
@@ -383,7 +393,7 @@ event."
   "A view of a document built page by page, WIDTH by HEIGHT: its id.
 There is no file and no GPU window: the frames are images or, where egfx
 can show them, pixels."
-  (let ((scale (float documents-pixel-scale)))
+  (let ((scale (documents-view--pixel-scale)))
     (prog1 (documents-module--create-live width height scale)
       (setq documents-view--image nil)
       (when-let* ((window (get-buffer-window (current-buffer) t))
