@@ -54,6 +54,10 @@ The second page's text goes on to a second line."
           (documents-database (expand-file-name "documents.sqlite" directory)))
      (documents-tests--pdf ,file)
      (unwind-protect (progn ,@body)
+       ;; Windows does not delete a file that is open.
+       (when documents-store--connection
+         (sqlite-close (cdr documents-store--connection))
+         (setq documents-store--connection nil))
        (delete-directory directory t))))
 
 (defun documents-tests--query (file query)

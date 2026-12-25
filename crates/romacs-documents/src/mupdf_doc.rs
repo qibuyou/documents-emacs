@@ -10,6 +10,12 @@ use crate::registry::Source;
 use crate::select::Glyph;
 use crate::{Error, Heading, Link, Rect, Target, Word};
 
+/// The largest file Windows reads whole before opening it. `MuPDF` holds a
+/// file it opened by name, which there stops anything from replacing it: a
+/// rebuilt PDF could not be written while it is shown. Each thread's handle
+/// has its own copy, so larger files are still opened by name.
+const READ_WHOLE: u64 = 64 << 20;
+
 /// Opens `source`, authenticating with its password when the file is
 /// encrypted. A PDF's handle looks pages up through the page tree: `MuPDF`'s
 /// default maps every page on the first lookup, reading every page object,
@@ -21,7 +27,12 @@ pub(crate) fn open(source: &Source) -> Result<Document, Error> {
         let path = source.path.to_str().ok_or_else(|| {
             Error::MuPdf(format!("not a UTF-8 path: {}", source.path.display()))
         })?;
-        Document::open(path)?
+        if cfg!(windows) && source.revision.is_some_and(|(len, _)| len <= READ_WHOLE) {
+            let bytes = std::fs::read(&source.path).map_err(|e| Error::MuPdf(e.to_string()))?;
+            Document::from_bytes(&bytes, path)?
+        } else {
+            Document::open(path)?
+        }
     };
     if let Ok(mut pdf) = PdfDocument::try_from(doc.clone()) {
         pdf.set_page_tree_cache(false);
