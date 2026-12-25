@@ -176,7 +176,7 @@ Places are pages from 1 and points from the page's top left. Packages built on i
 
 With [egfx](https://github.com/emacs-gfx/egfx) installed, a view becomes a native
 window drawn by a wgpu render thread: no page images cross into Emacs, so scrolling does not depend on
-Emacs's redisplay. It needs `window-system` `x` (X11 or XWayland); **on pgtk (Wayland) a "pixels" path is used instead**: the module renders the frame and hands raw RGB to egfx's native GPU surface (`egfx-present-pixels`), skipping Emacs's image redisplay. While a floating card (picker preview, backlinks, highlights) is up, the GPU surface is taken down and the page is drawn as an image, because egfx's Wayland surface cannot be cut through; it returns when the card closes. It was verified only on headless weston with software Vulkan; when floating (not maximized) the GTK client-side shadow can offset the surface by about 26 px (egfx limitation).
+Emacs's redisplay. It needs `window-system` `x` (X11 or XWayland); **on pgtk (Wayland) a "pixels" path is used instead**: the module renders the frame and hands raw RGB to egfx's native GPU surface (`egfx-present-pixels`), skipping Emacs's image redisplay. Frames reach egfx through an owner-only file in `XDG_RUNTIME_DIR`, not as Lisp strings, which kept the collector busy while scrolling. While a floating card (picker preview, backlinks, highlights) is up, the GPU surface is taken down and the page is drawn as an image, because egfx's Wayland surface cannot be cut through; it returns when the card closes. It was verified only on headless weston with software Vulkan; when floating (not maximized) the GTK client-side shadow can offset the surface by about 26 px (egfx limitation).
 Set `documents-use-gpu` to `nil` to force the CPU path. The log header says which one is in use.
 
 ## Performance
@@ -184,12 +184,13 @@ Set `documents-use-gpu` to `nil` to force the CPU path. The log header says whic
 On the CPU path each frame is one PBM image, so scrolling costs a redisplay per frame (about
 6 of 8 ms per frame in a 1500x900 window on a test VM). Measures taken:
 
-- one forced redisplay per module tick; the next one waits twice as long as the last took, and at
-  least 33 ms while keys keep arriving;
-- `gc-cons-threshold` is raised while a view moves and the garbage collected at rest
+- one forced redisplay per module tick; the next one waits 1.5 times as long as a moving frame
+  takes;
+- `gc-cons-threshold` is raised while a view moves and the garbage collected after 1 s idle
   (`documents-gc-threshold`);
 - `bidi-display-reordering` and `auto-hscroll-mode` are off in document buffers;
-- the scroll target runs at most 3 lines ahead of the picture, so a held key stops when released.
+- the scroll target runs at most 1 line ahead of the picture and has a minimum speed, so a held key
+  stops soon after release; stretched draft frames are not smoothed.
 
 Not done: Vellumory-style strips of images scrolled by moving the window; that needs a different
 architecture. If scrolling is still too heavy, use the GPU path (X11) or report with a log.

@@ -162,16 +162,16 @@ PDF 在笔记旁边打开并标出那一段，`C-g` 清除标记，其他链接�
 
 安装 [egfx](https://github.com/emacs-gfx/egfx) 后，视图变成由 wgpu 渲染线程绘制的原生窗口，
 页面图片不再进入 Emacs，滚动不依赖 Emacs 重绘。需要 `window-system` 为 `x`（X11 或 XWayland），
-**pgtk（Wayland）下走“pixels”路径**：模块渲染帧，把原始 RGB 交给 egfx 的原生 GPU 表面（`egfx-present-pixels`），绕开 Emacs 的图像重绘。浮动卡片（选择器预览、反向链接、高亮）显示期间会撤下 GPU 表面、改用图像显示页面（egfx 的 Wayland 表面无法挖洞），卡片关闭后恢复。仅在无头 weston + 软件 Vulkan 下验证过；窗口浮动（未最大化）时 GTK 客户端阴影会让表面偏移约 26 px（egfx 的限制）。`documents-use-gpu` 设为 `nil` 强制用 CPU。日志开头会写明当前路径。
+**pgtk（Wayland）下走“pixels”路径**：模块渲染帧，把原始 RGB 交给 egfx 的原生 GPU 表面（`egfx-present-pixels`），绕开 Emacs 的图像重绘。帧经由 `XDG_RUNTIME_DIR` 下仅本人可读的文件传给 egfx，不生成 Lisp 字符串（避免滚动时频繁 GC）。浮动卡片（选择器预览、反向链接、高亮）显示期间会撤下 GPU 表面、改用图像显示页面（egfx 的 Wayland 表面无法挖洞），卡片关闭后恢复。仅在无头 weston + 软件 Vulkan 下验证过；窗口浮动（未最大化）时 GTK 客户端阴影会让表面偏移约 26 px（egfx 的限制）。`documents-use-gpu` 设为 `nil` 强制用 CPU。日志开头会写明当前路径。
 
 ## 性能
 
 CPU 路径每帧是一张 PBM 图片，滚动每帧都要重绘一次（测试机上 1500x900 窗口约 8 ms 里重绘占 6 ms）。已做：
 
-- 每个模块 tick 只强制重绘一次；下一次至少等上一次耗时的 2 倍，按键连续到来时至少 33 ms；
-- 视图滚动时提高 `gc-cons-threshold`，停下后再回收（`documents-gc-threshold`）；
+- 每个模块 tick 只强制重绘一次；下一次至少等运动帧耗时的 1.5 倍；
+- 视图滚动时提高 `gc-cons-threshold`，空闲 1 秒后再回收（`documents-gc-threshold`）；
 - 文档 buffer 里关闭 `bidi-display-reordering` 和 `auto-hscroll-mode`；
-- 滚动目标最多比画面超前 3 行，松开按键后很快停住。
+- 滚动目标最多比画面超前 1 行，且有最低滚动速度，松开按键后很快停住；运动中的草稿帧放大时不做平滑。
 
 没做：Vellumory 那种把页面切成图片条、靠移动窗口滚动的方案，那需要不同的架构。
 如果仍然吃力，请用 GPU 路径（X11），或带上日志反馈。

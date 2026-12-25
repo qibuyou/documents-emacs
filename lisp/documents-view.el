@@ -59,6 +59,7 @@
 (declare-function documents-module--frame "documents-module" (id))
 (declare-function documents-module--frame-raw "documents-module" (id))
 (declare-function documents-module--frame-draft "documents-module" (id factor))
+(declare-function documents-module--frame-file "documents-module" (id file))
 (declare-function documents-module--query "documents-module" (path password query))
 (defvar documents--id)
 (defvar documents--views)
@@ -202,24 +203,30 @@ does.  The garbage is collected once the view comes to rest."
 (defvar documents-view--cost 0.0 "Seconds the last look at the module's work took.")
 (defvar documents-view--ticking nil "Non-nil while `documents-view--tick' runs; it redisplays once itself.")
 
-(defvar documents-view--last-key 0.0 "When `documents-view--pump' last saw keys arrive.")
-
 (defun documents-view--wait ()
   "Seconds to leave before the next look.
-At least `documents-frame-interval', and twice what the last look cost
-(drawing included): redisplay then takes under a third of the time, however
-heavy the mode line or the page, and input always gets the rest."
-  (max documents-frame-interval (* 2.0 documents-view--cost)
-       ;; While keys keep coming (a held arrow repeats about 30 times a second)
-       ;; a frame per key is not seen but costs a redisplay each.
-       (if (< (- (float-time) documents-view--last-key) 0.2) 0.033 0.0)))
+At least `documents-frame-interval', and one and a half times what a moving
+frame costs (drawing included), so that input gets a turn however heavy the
+mode line or the page."
+  (max documents-frame-interval (* 1.5 documents-view--cost)))
+
+(defvar documents-view--calm-timer nil "The idle timer `documents-view--calm' set, or nil.")
 
 (defun documents-view--calm ()
-  "Give back the collector's usual threshold, and collect once."
+  "A while after the view came to rest, restore the collector and collect.
+Not at once: a key press is often followed by a pause before it repeats,
+and a collection there, or during the sharp frame, is felt as a stutter."
   (when documents-view--saved-gc
-    (setq gc-cons-threshold documents-view--saved-gc
-          documents-view--saved-gc nil)
-    (run-with-idle-timer 0.3 nil #'garbage-collect)))
+    (unless (timerp documents-view--calm-timer)
+      (setq documents-view--calm-timer
+            (run-with-idle-timer
+             1.0 nil
+             (lambda ()
+               (setq documents-view--calm-timer nil)
+               (when (and documents-view--saved-gc (not documents-view--timer))
+                 (setq gc-cons-threshold documents-view--saved-gc
+                       documents-view--saved-gc nil)
+                 (garbage-collect))))))))
 
 (defvar documents-view--last-pump 0.0 "When `documents-view--pump' last ran a tick.")
 
@@ -235,7 +242,6 @@ key is let go.  Paced by `documents-frame-interval' and by what the last
 look cost."
   (when (input-pending-p)
     (let ((now (float-time)))
-      (setq documents-view--last-key now)
       (when (and (bound-and-true-p egfx--event-pipe-process)
                  (> (- now documents-view--last-poll) 0.016))
         (setq documents-view--last-poll now)
@@ -294,9 +300,34 @@ long as this one took, so input is never starved."
         ;; Show it now, so the cost counts the drawing too.  Forced: arriving
         ;; keys (a held arrow) would otherwise preempt it until they stop.
         (documents-view--timed 5 (redisplay t))
-        ;; Smoothed, so one slow frame does not stall the next ten.
-        (setq documents-view--cost (+ (* 0.5 documents-view--cost)
-                                      (* 0.5 (- (float-time) start))))))))
+        ;; Smoothed, so one slow frame does not stall the next ten.  Only
+        ;; moving frames count: the sharp one at rest costs several times as
+        ;; much, and would delay the second frame of the next key press.
+        (when busy
+          (setq documents-view--cost (+ (* 0.5 documents-view--cost)
+                                        (* 0.5 (- (float-time) start)))))))))
+
+(defvar documents-view--frame-files 'unknown
+  "Whether frames reach egfx through a file: t, nil or `unknown'.")
+
+(defun documents-view--frame-file (id)
+  "The file view ID's frames are handed to egfx in, or nil if there is none.
+It lies in XDG_RUNTIME_DIR, which is memory and the user's alone: a page
+is not to be left on disk or where others can read."
+  (when-let* (((and documents-view--frame-files (fboundp 'documents-module--frame-file)))
+              (dir (getenv "XDG_RUNTIME_DIR"))
+              ((file-directory-p dir)))
+    (expand-file-name (format "documents-%d-%d.rgb" (emacs-pid) id) dir)))
+
+(defun documents-view--present-file (id canvas)
+  "Present view ID's frame on CANVAS through a file, without a Lisp string.
+Non-nil when it did.  An egfx that cannot read files is not asked again."
+  (when-let* ((file (documents-view--frame-file id))
+              (size (documents-module--frame-file id file)))
+    (condition-case nil
+        (and (egfx-present-pixels canvas nil (nth 0 size) (nth 1 size) :format 'rgb24 :file file)
+             (setq documents-view--frame-files t))
+      (error (setq documents-view--frame-files nil)))))
 
 (defun documents-view--present (id buffer)
   "Present view ID's frame on the egfx canvas of BUFFER, if it has one.
@@ -304,10 +335,11 @@ Non-nil when it did, so that the frame needs no image."
   (with-current-buffer buffer
     (when documents-view--pixel-canvas
       (if (egfx-live-p documents-view--pixel-canvas)
-          (when-let* ((frame (documents-module--frame-raw id)))
-            (egfx-present-pixels documents-view--pixel-canvas (nth 2 frame) (nth 0 frame) (nth 1 frame)
-                                 :format 'rgb24)
-            t)
+          (or (documents-view--present-file id documents-view--pixel-canvas)
+              (when-let* ((frame (documents-module--frame-raw id)))
+                (egfx-present-pixels documents-view--pixel-canvas (nth 2 frame) (nth 0 frame) (nth 1 frame)
+                                     :format 'rgb24)
+                t))
         (setq documents-view--pixel-canvas nil)
         nil))))
 
@@ -325,7 +357,10 @@ Non-nil when it did, so that the frame needs no image."
             (inhibit-read-only t))
         (setq documents-view--drafted (> factor 1)
               documents-view--image
-              (create-image data 'pbm t :scale (/ (float factor) (documents-view--pixel-scale)) :ascent 'center))
+              (apply #'create-image data 'pbm t :scale (/ (float factor) (documents-view--pixel-scale)) :ascent 'center
+                     ;; A draft is stretched: smoothing that costs some ten
+                     ;; times the rest of the redisplay on a 2x display.
+                     (and (> factor 1) '(:transform-smoothing nil))))
         (when (> (buffer-size) 0)
           (with-silent-modifications
             (put-text-property (point-min) (1+ (point-min)) 'display documents-view--image)))
@@ -412,6 +447,8 @@ can show them, pixels."
     (ignore-errors (egfx-close documents-view--canvas))
     (setq documents-view--canvas nil))
   (documents-module--destroy id)
+  (when-let* ((file (documents-view--frame-file id)))
+    (ignore-errors (delete-file file)))
   (when documents-view--image
     (image-flush documents-view--image t)
     (setq documents-view--image nil)))

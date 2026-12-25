@@ -20,8 +20,15 @@ use super::{DocumentDraw, DocumentGpuHost, PageKey, PlacedPage, Tint};
 const SCROLL_EASE: Duration = Duration::from_millis(55);
 /// Logical pixels a line of scrolling moves.
 const LINE: f32 = 40.0;
+/// The slowest a scroll approaches its target, logical pixels a second. An
+/// exponential ease alone takes six time constants to arrive, which is felt
+/// as the page sliding on after the key is let go.
+const MIN_SPEED: f32 = 1500.0;
+/// The time a scroll starting from rest counts for its first frame: without
+/// it a key press would show hardly any motion until the second.
+const FIRST_FRAME: Duration = Duration::from_millis(16);
 /// Lines the scroll target may be ahead of what is shown.
-const MAX_LEAD_LINES: f32 = 3.0;
+const MAX_LEAD_LINES: f32 = 1.0;
 /// Page pictures a surface keeps beyond those it shows.
 const KEPT_PICTURES: usize = 16;
 /// Maximum width and height of a page texture, in device pixels.
@@ -415,7 +422,7 @@ impl DocumentStore {
 
     /// Take what engine threads sent, move scrolls, and redraw what changed.
     pub fn tick(&mut self, now: Instant, host: &mut dyn DocumentGpuHost) -> Ticked {
-        let elapsed = self.last_tick.map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        let elapsed = self.last_tick.map_or(FIRST_FRAME, |last| now.saturating_duration_since(last));
         self.last_tick = Some(now);
         self.receive(host);
         let mut ticked = Ticked::default();
@@ -538,7 +545,9 @@ fn ease(doc: &mut Doc, elapsed: Duration) -> bool {
         return false;
     }
     let step = 1.0 - (-elapsed.as_secs_f32() / SCROLL_EASE.as_secs_f32()).exp();
-    doc.top += gap * step.max(0.12);
+    let floor = MIN_SPEED * elapsed.as_secs_f32();
+    let moved = (gap.abs() * step.max(0.12)).max(floor).min(gap.abs());
+    doc.top += moved.copysign(gap);
     doc.dirty = true;
     true
 }

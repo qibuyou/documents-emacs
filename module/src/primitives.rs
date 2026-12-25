@@ -259,6 +259,32 @@ fn frame_raw(env: &Env, args: &[Value]) -> Result<Value> {
     }
 }
 
+/// Write view ID's raw frame over FILE, without passing it through Lisp: a
+/// frame is megabytes, and a string of it per frame keeps the collector busy.
+fn frame_file(env: &Env, args: &[Value]) -> Result<Value> {
+    let id = env.to_natural(args[0])?;
+    let path = env.to_string(args[1])?;
+    let session = session();
+    let Some((width, height, rgb)) = session.canvas.raw(id) else { return env.nil() };
+    if overwrite(std::path::Path::new(&path), rgb).is_err() {
+        return env.nil();
+    }
+    env.list(&[natural(env, u32::try_from(width).unwrap_or(0))?, natural(env, u32::try_from(height).unwrap_or(0))?])
+}
+
+/// Make BYTES the content of the file at PATH, readable by its owner only.
+/// Written over in place: truncating first would free its pages every frame.
+fn overwrite(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.set_len(bytes.len() as u64)
+}
+
 fn frame_draft(env: &Env, args: &[Value]) -> Result<Value> {
     let id = env.to_natural(args[0])?;
     let factor = usize::try_from(env.to_natural(args[1])?.clamp(1, 8)).unwrap_or(1);
@@ -502,6 +528,7 @@ pub fn register(env: &Env) -> Result<()> {
     defun!("documents-module--tick", 0, tick, c"Take the engine's work and redraw: (BUSY EVENTS CHANGED).\n\n(fn)");
     defun!("documents-module--frame", 1, frame, c"View ID's frame as a PPM image string.\n\n(fn ID)");
     defun!("documents-module--frame-raw", 1, frame_raw, c"View ID's frame as (WIDTH HEIGHT RGB-BYTES), for `egfx-present-pixels'.\n\n(fn ID)");
+    defun!("documents-module--frame-file", 2, frame_file, c"Write view ID's raw RGB frame to FILE: (WIDTH HEIGHT), or nil.\n\n(fn ID FILE)");
     defun!("documents-module--frame-draft", 2, frame_draft, c"View ID's frame shrunk by FACTOR, as a PPM image string.\n\n(fn ID FACTOR)");
     defun!("documents-module--query", 3, document_query, c"Answer QUERY of the document PATH, opened with PASSWORD.\n\n(fn PATH PASSWORD QUERY)");
     let feature = env.intern("documents-module")?;
