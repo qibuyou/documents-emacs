@@ -1,9 +1,13 @@
-# Builds the dynamic module on tag `native-vN` and attaches it to the release,
-# with native/manifest.json (sha256 of each file) for `documents-install-native'.
+# Builds the dynamic module for each platform.  On a tag `native-vN` the files
+# are attached to the release, with manifest.json (sha256 of each file) for
+# `documents-install-native'.  Pull requests and manual runs only build.
 name: native
 on:
   push:
     tags: ["native-v*"]
+  pull_request:
+    paths: ["module/**", "crates/**", "Cargo.*", "tools/**", ".github/workflows/native.yml"]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -16,6 +20,8 @@ jobs:
           - { os: ubuntu-22.04-arm, platform: linux-arm64, ext: so }
           - { os: macos-15,        platform: darwin-arm64,   ext: dylib }
           - { os: macos-15-intel,  platform: darwin-x86_64,  ext: dylib }
+          # windows-2022 has Visual Studio 2022, which MuPDF's solution builds with.
+          - { os: windows-2022,    platform: windows-x86_64, ext: dll }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -23,18 +29,44 @@ jobs:
       - name: Build
         run: cargo build --release -p documents-module
       - name: Name the module
+        shell: bash
         run: |
-          v="${GITHUB_REF_NAME#native-v}"
-          src=$(ls target/release/libdocuments_module.* | grep -E '\.(so|dylib)$' | head -1)
+          case "$GITHUB_REF" in
+            refs/tags/native-v*) v="${GITHUB_REF_NAME#native-v}" ;;
+            *) v=dev ;;
+          esac
+          # Windows leaves off the "lib" prefix.
+          case "${{ matrix.ext }}" in
+            dll) src=target/release/documents_module.dll ;;
+            *) src="target/release/libdocuments_module.${{ matrix.ext }}" ;;
+          esac
           mkdir -p out
           cp "$src" "out/documents-module-v${v}-${{ matrix.platform }}.${{ matrix.ext }}"
+      # A DLL that builds may still fail to load: open a PDF with it in Emacs.
+      - name: Install Emacs (Windows)
+        if: runner.os == 'Windows'
+        run: choco install emacs --no-progress -y
+      - name: Load the module in Emacs (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cp target/release/documents_module.dll lisp/documents-module.dll
+          emacs -Q --batch -L lisp -L test -l documents-tests -l documents-view-tests \
+            --eval '(ert-run-tests-batch-and-exit "documents-engine\\|documents-view-shows-pages-as-an-image")'
       - uses: actions/upload-artifact@v4
         with: { name: "${{ matrix.platform }}", path: out/* }
   release:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/native-v')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      # documents-install-native asks for the release matching this version.
+      - name: Check the version
+        run: |
+          v="${GITHUB_REF_NAME#native-v}"
+          grep -qF "(defconst documents-native-version \"$v\"" lisp/documents-install.el ||
+            { echo "::error::set documents-native-version to $v before tagging"; exit 1; }
       - uses: actions/download-artifact@v4
         with: { path: out, merge-multiple: true }
       - name: Manifest

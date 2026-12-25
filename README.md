@@ -22,40 +22,45 @@ features of [qibuyou/documents-enhance](https://github.com/qibuyou/documents-enh
 ## Requirements
 
 - GNU Emacs 29.1 or newer built with `--with-modules`, and SQLite support.
-- The module `documents-module.so` (`.dylib` on macOS): download it or build it.
+- The module `documents-module.so` (`.dylib` on macOS, `.dll` on Windows): download it or build it.
   Building needs a Rust toolchain and a C compiler (MuPDF is compiled from source).
 - Optional: egfx for the GPU path.
 
 ## Installation
 
-### 1. Get the module
+### 1. With straight.el and use-package (no compiler needed)
 
-Either build it:
+    (use-package documents
+      :straight (documents :type git :host github :repo "qibuyou/documents-emacs"
+                           :files ("lisp/*.el"))
+      :init
+      (setq documents-native-auto-install t)   ; download the module without asking
+      :config
+      (documents-install)                      ; open PDF/EPUB/... files with it
+      (require 'documents-extras))             ; optional parts, see below
 
-    git clone <this repository> documents-emacs
+straight installs the Lisp; the first time it loads, the module built by
+`.github/workflows/native.yml` for your platform is downloaded from the release
+`native-v<documents-native-version>`, checked against the SHA-256 in its
+`manifest.json`, and saved in `~/.emacs.d/documents/`. No restart is needed.
+
+Prebuilt platforms: Linux x86_64 and arm64 (glibc 2.35 or newer), macOS arm64
+and x86_64, Windows x86_64. Windows also needs the Microsoft Visual C++
+Redistributable, and draws through Emacs images (the egfx GPU path is for X11
+and Wayland).
+
+Leave `documents-native-auto-install` at its default, `ask`, to be asked first.
+After `M-x straight-pull-package`, rebuild (`M-x straight-rebuild-package`) and
+restart Emacs; if the new Lisp goes with a newer module, it is downloaded then.
+
+### 2. By hand
+
+    git clone https://github.com/qibuyou/documents-emacs
     cd documents-emacs
-    make            # cargo build --release, copy to lisp/, byte-compile
+    make            # build with Rust and a C compiler, copy to lisp/, byte-compile
     make test       # cargo tests and the ERT tests
 
-or, without a compiler, download a prebuilt one. Maintainers push a tag `native-v1`;
-`.github/workflows/native.yml` builds Linux (x86_64, arm64) and macOS (arm64, x86_64)
-modules and attaches them with a `manifest.json` of SHA-256 sums:
-
-    (setq documents-native-release-url
-          "https://github.com/OWNER/REPO/releases/download/native-v1")
-    M-x documents-install-native   ; verifies the checksum, keeps it in ~/.emacs.d/documents/
-
-then restart Emacs. Windows is not built.
-
-### 2. Load it
-
-    (add-to-list 'load-path "/path/to/documents-emacs/lisp")
-    (require 'documents)
-    (documents-install)               ; open PDF/EPUB/... files with it
-    (with-eval-after-load 'documents
-      (require 'documents-extras))    ; optional parts, see below
-
-With `use-package`:
+or skip `make` and let `M-x documents-install-native` fetch the module. Then:
 
     (use-package documents
       :load-path "/path/to/documents-emacs/lisp"
@@ -65,6 +70,10 @@ With `use-package`:
 
 `documents-extras` loads `documents-float`, `-pick`, `-caret`, `-flash`, `-highlight`,
 `-night-mode` and `-backlink`. Load only the ones you want instead if you prefer.
+
+Maintainers: when the module changes, raise `documents-native-version` in
+`lisp/documents-install.el` and push the tag `native-v<version>`. The workflow
+also runs on pull requests (and by hand) to check that every platform builds.
 
 ## Keys
 

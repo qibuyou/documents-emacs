@@ -15,14 +15,33 @@
 
 (defgroup documents-install nil "Prebuilt module for documents." :group 'documents)
 
-(defcustom documents-native-release-url nil
-  "Where a release's files are, e.g. https://github.com/OWNER/REPO/releases/download/native-v1.
+(defconst documents-native-version "0.0.2"
+  "The module release this Lisp goes with: tag `native-v' followed by it.
+Raise it whenever the module changes; the workflow checks it against the tag.")
+
+(defcustom documents-native-release-url
+  (concat "https://github.com/qibuyou/documents-emacs/releases/download/native-v"
+          documents-native-version)
+  "Where a release's files are.
 `manifest.json' and the modules are looked up under it."
-  :type '(choice (const nil) string))
+  :type 'string)
 
 (defcustom documents-native-directory (locate-user-emacs-file "documents/")
   "Where the downloaded module is kept."
   :type 'directory)
+
+(defcustom documents-native-auto-install 'ask
+  "Whether to download the module when it is needed and not there.
+t downloads without asking, `ask' asks first (and does nothing in batch
+mode), nil never downloads."
+  :type '(choice (const :tag "Ask" ask) (const :tag "Always" t) (const :tag "Never" nil)))
+
+(defun documents-install-file ()
+  "Where the downloaded module of `documents-native-version' is kept.
+The version is in the name, so that an update never has to overwrite a
+module Emacs has loaded, which Windows does not allow."
+  (expand-file-name (format "documents-module-v%s%s" documents-native-version module-file-suffix)
+                    documents-native-directory))
 
 (defun documents-install--platform ()
   "The platform name the manifest uses, e.g. `linux-x86_64'."
@@ -47,16 +66,15 @@
 ;;;###autoload
 (defun documents-install-native (&optional force)
   "Download the prebuilt module for this platform, unless one is already here.
-With FORCE (prefix argument), fetch it again.  Restart Emacs afterwards."
+With FORCE (prefix argument), fetch it again.
+If a module is already loaded, restart Emacs to use the new one."
   (interactive "P")
-  (unless documents-native-release-url
-    (user-error "Set `documents-native-release-url', or build the module with `make module'"))
   (let* ((manifest (json-parse-string (decode-coding-string (documents-install--fetch (concat (file-name-as-directory documents-native-release-url) "manifest.json")) 'utf-8)
                                       :object-type 'alist :array-type 'list))
          (module (car (alist-get 'modules manifest)))
          (platform (documents-install--platform))
          (entry (alist-get (intern platform) (alist-get 'platforms module)))
-         (dest (expand-file-name (concat "documents-module" module-file-suffix) documents-native-directory)))
+         (dest (documents-install-file)))
     (unless entry (user-error "No prebuilt module for %s; build it with `make module'" platform))
     (if (and (not force) (file-exists-p dest)
              (equal (documents-install--sha256 dest) (alist-get 'sha256 entry)))
@@ -70,7 +88,7 @@ With FORCE (prefix argument), fetch it again.  Restart Emacs afterwards."
           (let ((coding-system-for-write 'binary)) (write-region bytes nil tmp nil 'silent))
           (set-file-modes tmp #o755)
           (rename-file tmp dest t))
-        (message "documents: installed %s; restart Emacs to load it" dest)))
+        (message "documents: installed %s%s" dest (if (featurep 'documents-module) "; restart Emacs to load it" ""))))
     dest))
 
 (defun documents-install--sha256 (file)

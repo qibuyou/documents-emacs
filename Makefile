@@ -3,7 +3,8 @@ EMACS ?= emacs
 CARGO ?= cargo
 SUFFIX = $(shell $(EMACS) -Q --batch --eval '(princ module-file-suffix)')
 # What cargo calls a cdylib here.
-BUILT = $(if $(filter Darwin,$(shell uname)),libdocuments_module.dylib,libdocuments_module.so)
+UNAME = $(shell uname)
+BUILT = $(if $(filter Darwin,$(UNAME)),libdocuments_module.dylib,$(if $(filter MINGW% MSYS%,$(UNAME)),documents_module.dll,libdocuments_module.so))
 MODULE = lisp/documents-module$(SUFFIX)
 LOAD = $(EMACS) -Q --batch -L lisp -L test
 

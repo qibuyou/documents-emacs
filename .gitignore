@@ -3,3 +3,4 @@
 *~
 lisp/*.so
 lisp/*.dylib
+lisp/*.dll

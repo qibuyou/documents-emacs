@@ -17,16 +17,26 @@
 
 (require 'cl-lib)
 
+(autoload 'documents-install-native "documents-install" nil t)
+(declare-function documents-install-file "documents-install" ())
+(defvar documents-native-auto-install)
+
 (unless (featurep 'documents-module)
   (unless (and (fboundp 'module-load) module-file-suffix)
     (error "Documents need an Emacs built with dynamic module support"))
   ;; Built here (`make module'), or downloaded by `documents-install-native'.
-  (let ((downloaded (expand-file-name (concat "documents/documents-module" module-file-suffix) user-emacs-directory)))
-    (unless (require 'documents-module nil t)
-      (if (file-readable-p downloaded)
-          (module-load downloaded)
-        (error "The documents module is missing: run `make module', or M-x documents-install-native"))))
-  (autoload 'documents-install-native "documents-install" nil t))
+  (unless (require 'documents-module nil t)
+    (require 'documents-install)
+    (let ((downloaded (documents-install-file)))
+      (when (and (not (file-readable-p downloaded))
+                 (pcase documents-native-auto-install
+                   ('ask (and (not noninteractive)
+                              (y-or-n-p "Download the prebuilt documents module? ")))
+                   (value value)))
+        (documents-install-native))
+      (unless (file-readable-p downloaded)
+        (error "The documents module is missing: run `make module', or M-x documents-install-native"))
+      (module-load downloaded))))
 
 (declare-function documents--event "documents" (event))
 (declare-function documents-module--egfx-register "documents-module" (handle))

@@ -19,39 +19,43 @@
 ## 依赖
 
 - GNU Emacs 29.1+，编译时带 `--with-modules`，支持 SQLite。
-- 模块 `documents-module.so`（macOS 为 `.dylib`）：下载预编译版或自己编译。
+- 模块 `documents-module.so`（macOS 为 `.dylib`，Windows 为 `.dll`）：下载预编译版或自己编译。
   自己编译需要 Rust 工具链和 C 编译器（MuPDF 从源码编译）。
 - 可选：egfx（GPU 路径）。
 
 ## 安装
 
-### 1. 获得模块
+### 1. straight.el + use-package（不需要编译器）
 
-自己编译：
+    (use-package documents
+      :straight (documents :type git :host github :repo "qibuyou/documents-emacs"
+                           :files ("lisp/*.el"))
+      :init
+      (setq documents-native-auto-install t)   ; 缺模块时直接下载，不询问
+      :config
+      (documents-install)                      ; 用它打开 PDF/EPUB 等
+      (require 'documents-extras))             ; 可选功能
 
-    git clone <本仓库> documents-emacs
+straight 只安装 Lisp 文件；第一次加载时，会从 release `native-v<documents-native-version>`
+下载 `.github/workflows/native.yml` 为当前平台编译好的模块，按 `manifest.json` 里的
+SHA-256 校验后保存到 `~/.emacs.d/documents/`，不用重启。
+
+预编译平台：Linux x86_64 / arm64（glibc 2.35 及以上）、macOS arm64 / x86_64、
+Windows x86_64。Windows 还需要 Microsoft Visual C++ 运行库（Redistributable），
+并且用 Emacs 图像显示（egfx 的 GPU 路径只支持 X11 和 Wayland）。
+
+`documents-native-auto-install` 默认是 `ask`（下载前询问）。更新时先
+`M-x straight-pull-package`，再 `M-x straight-rebuild-package` 并重启 Emacs；
+如果新版 Lisp 需要新模块，启动时会自动下载。
+
+### 2. 手动安装
+
+    git clone https://github.com/qibuyou/documents-emacs
     cd documents-emacs
-    make          # cargo build --release，复制到 lisp/，字节编译
+    make          # 用 Rust 和 C 编译器编译，复制到 lisp/，字节编译
     make test
 
-或者不用编译器，下载预编译版：维护者推送标签 `native-v1`，`.github/workflows/native.yml` 会构建
-Linux（x86_64、arm64）和 macOS（arm64、x86_64）的模块并附上带 SHA-256 的 `manifest.json`：
-
-    (setq documents-native-release-url
-          "https://github.com/OWNER/REPO/releases/download/native-v1")
-    M-x documents-install-native    ; 校验后保存到 ~/.emacs.d/documents/
-
-然后重启 Emacs。Windows 暂无。
-
-### 2. 加载
-
-    (add-to-list 'load-path "/path/to/documents-emacs/lisp")
-    (require 'documents)
-    (documents-install)               ; 用它打开 PDF/EPUB 等
-    (with-eval-after-load 'documents
-      (require 'documents-extras))    ; 可选功能
-
-`use-package` 写法：
+也可以不 `make`，用 `M-x documents-install-native` 下载模块。然后：
 
     (use-package documents
       :load-path "/path/to/documents-emacs/lisp"
@@ -61,6 +65,9 @@ Linux（x86_64、arm64）和 macOS（arm64、x86_64）的模块并附上带 SHA-
 
 `documents-extras` 一次加载 `documents-float`、`-pick`、`-caret`、`-flash`、`-highlight`、
 `-night-mode`、`-backlink`；只想要部分功能就分别 `require`。
+
+维护者：模块有改动时，提高 `lisp/documents-install.el` 里的 `documents-native-version`，
+再推送标签 `native-v<版本>`。workflow 在 pull request 和手动触发时也会运行，只检查各平台能否编译。
 
 ## 按键
 

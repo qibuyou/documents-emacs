@@ -183,8 +183,20 @@ impl Shared {
     }
 }
 
-unsafe extern "C" {
-    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+/// The address of `name` among the libraries Emacs has loaded, or null. Only
+/// Unix Emacs has the GTK and Xlib this looks for.
+#[cfg(unix)]
+fn lookup(name: &CStr) -> *mut c_void {
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    // SAFETY: RTLD_DEFAULT (null) looks the name up in the loaded libraries.
+    unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) }
+}
+
+#[cfg(not(unix))]
+fn lookup(_name: &CStr) -> *mut c_void {
+    std::ptr::null_mut()
 }
 
 /// The X11 window under a GTK widget of the running Emacs. egfx's native
@@ -192,8 +204,7 @@ unsafe extern "C" {
 /// through the GTK and GDK Emacs itself has loaded.
 fn gtk_x11_window(widget: *mut c_void) -> Result<Native, String> {
     fn symbol(name: &CStr) -> Result<*mut c_void, String> {
-        // SAFETY: RTLD_DEFAULT (null) looks the name up in the loaded libraries.
-        let found = unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) };
+        let found = lookup(name);
         if found.is_null() { Err(format!("{} not found: Emacs is not a GTK3 build on X11", name.to_string_lossy())) } else { Ok(found) }
     }
     type Get = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
@@ -228,7 +239,7 @@ fn gtk_x11_window(widget: *mut c_void) -> Result<Native, String> {
 /// egfx's container is a GtkEventBox that takes buttons and does not pass
 /// them on, so the provider listens itself, on Emacs's thread, as GTK calls.
 mod pointer {
-    use super::{CStr, Provider, abi, c_void, state};
+    use super::{CStr, Provider, c_void, lookup, state};
     use std::sync::PoisonError;
 
     type Connect = unsafe extern "C" fn(*mut c_void, *const std::os::raw::c_char, *mut c_void, *mut c_void, *mut c_void, u32) -> std::os::raw::c_ulong;
@@ -240,9 +251,8 @@ mod pointer {
     const PRESS_RELEASE: i32 = 1 << 8 | 1 << 9;
 
     fn symbol<T: Copy>(name: &CStr) -> Option<T> {
-        // SAFETY: RTLD_DEFAULT lookup; callers name GTK functions with the types above.
-        let found = unsafe { super::dlsym(std::ptr::null_mut(), name.as_ptr()) };
-        // SAFETY: a function pointer has the size of a data pointer here.
+        let found = lookup(name);
+        // SAFETY: callers name GTK functions with the types above, and a function pointer has the size of a data pointer here.
         (!found.is_null()).then(|| unsafe { std::mem::transmute_copy::<*mut c_void, T>(&found) })
     }
 
@@ -298,9 +308,6 @@ mod pointer {
         // SAFETY: the widget outlives the provider (egfx destroys the provider first).
         unsafe { off(frame(widget), provider) };
     }
-
-    #[allow(dead_code)]
-    pub const BUTTON_TYPE: u32 = abi::EGFX_EV_POINTER_DOWN;
 }
 
 /// A native window to draw to: an X11 window, or the Wayland surface egfx made.
@@ -322,8 +329,8 @@ impl Native {
         match self {
             Self::X11 { display, window } => {
                 type GetGeometry = unsafe extern "C" fn(*mut c_void, std::os::raw::c_ulong, *mut std::os::raw::c_ulong, *mut i32, *mut i32, *mut u32, *mut u32, *mut u32, *mut u32) -> i32;
-                // SAFETY: RTLD_DEFAULT lookup of libX11's XGetGeometry, which the display's owner has loaded.
-                let get = unsafe { dlsym(std::ptr::null_mut(), c"XGetGeometry".as_ptr()) };
+                // libX11's XGetGeometry, which the display's owner has loaded.
+                let get = lookup(c"XGetGeometry");
                 if get.is_null() {
                     return None;
                 }
