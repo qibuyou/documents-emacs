@@ -251,6 +251,26 @@ fn a_scroll_eases_to_its_target_telling_pages_on_the_way_and_then_where_it_is() 
 }
 
 #[test]
+fn a_scroll_landing_exactly_on_its_target_still_tells_where_it_is() {
+    let (mut store, _, mut host, now) = opened(10);
+    // The pages' own sizes coming would redraw, and tell the place, by itself.
+    until_sized(&mut store, &mut host, now);
+    let at = |seconds| now + Duration::from_secs(seconds);
+    // A first line brings page 2 into view; its pictures coming redraw too.
+    store.update(1, DocumentChange::Scroll { lines: 1.0, pages: 0.0 });
+    for seconds in 1..4 {
+        store.tick(at(seconds), &mut host);
+    }
+    store.take_events();
+    // A second asks for nothing: only the scroll itself can tell the place.
+    store.update(1, DocumentChange::Scroll { lines: 1.0, pages: 0.0 });
+    for seconds in 4..7 {
+        store.tick(at(seconds), &mut host);
+    }
+    assert!(store.take_events().iter().any(|(_, event)| matches!(event, DocumentEvent::Moved(_))), "the place at rest was told");
+}
+
+#[test]
 fn goto_before_opening_lands_once_open() {
     let mut store = DocumentStore::default();
     store.create(1, (600, 800));

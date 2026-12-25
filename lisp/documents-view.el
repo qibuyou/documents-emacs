@@ -205,10 +205,12 @@ does.  The garbage is collected once the view comes to rest."
 
 (defun documents-view--wait ()
   "Seconds to leave before the next look.
-At least `documents-frame-interval', and one and a half times what a moving
-frame costs (drawing included), so that input gets a turn however heavy the
-mode line or the page."
-  (max documents-frame-interval (* 1.5 documents-view--cost)))
+At least `documents-frame-interval', and a share of what a moving frame
+costs, so that input gets a turn however heavy it is.  An image frame costs
+a redisplay, and waits one and a half times as long; one handed to egfx as
+pixels leaves Emacs nothing to draw, and waits half as long."
+  (max documents-frame-interval
+       (* (if (eq documents-view--pixels t) 0.5 1.5) documents-view--cost)))
 
 (defvar documents-view--calm-timer nil "The idle timer `documents-view--calm' set, or nil.")
 

@@ -547,8 +547,13 @@ fn ease(doc: &mut Doc, elapsed: Duration) -> bool {
     let step = 1.0 - (-elapsed.as_secs_f32() / SCROLL_EASE.as_secs_f32()).exp();
     let floor = MIN_SPEED * elapsed.as_secs_f32();
     let moved = (gap.abs() * step.max(0.12)).max(floor).min(gap.abs());
-    doc.top += moved.copysign(gap);
     doc.dirty = true;
+    // Arrived: at rest from this frame, which is the one that tells the place.
+    if gap.abs() - moved < 0.5 {
+        doc.top = doc.target;
+        return false;
+    }
+    doc.top += moved.copysign(gap);
     true
 }
 

@@ -185,7 +185,7 @@ On the CPU path each frame is one PBM image, so scrolling costs a redisplay per 
 6 of 8 ms per frame in a 1500x900 window on a test VM). Measures taken:
 
 - one forced redisplay per module tick; the next one waits 1.5 times as long as a moving frame
-  takes;
+  takes (0.5 times when egfx takes the pixels, leaving Emacs nothing to draw);
 - `gc-cons-threshold` is raised while a view moves and the garbage collected after 1 s idle
   (`documents-gc-threshold`);
 - `bidi-display-reordering` and `auto-hscroll-mode` are off in document buffers;
